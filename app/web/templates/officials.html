@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar, temporal_badge %}
+
+{% block title %}Officials Directory{% endblock %}
+
+{% block content %}
+<div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+  <div>
+    <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Nigerian Public Officials</h1>
+    <p class="mt-1 text-sm text-slate-600">Search executives, legislators, federal &amp; state judges, and local government leaders.</p>
+  </div>
+  <span class="inline-flex items-center self-start rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+    {{ officials|length }} result{{ '' if officials|length == 1 else 's' }}
+  </span>
+</div>
+
+<!-- Filter Bar -->
+<form action="/officials" method="get" class="mt-5 bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+    <div class="lg:col-span-4">
+      <label for="filter-q" class="block text-xs font-semibold text-slate-700 mb-1">Name or Keyword</label>
+      <input
+        id="filter-q"
+        name="q"
+        type="search"
+        value="{{ q|default('') }}"
+        placeholder="e.g. Tinubu, Wike, Kudirat..."
+        class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      />
+    </div>
+
+    <div class="lg:col-span-3">
+      <label for="filter-branch" class="block text-xs font-semibold text-slate-700 mb-1">Branch</label>
+      <select
+        id="filter-branch"
+        name="branch"
+        class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Branches</option>
+        {% for val, label in branches|default([]) %}
+        <option value="{{ val }}" {{ 'selected' if branch == val else '' }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="lg:col-span-2">
+      <label for="filter-status" class="block text-xs font-semibold text-slate-700 mb-1">Tenure Status</label>
+      <select
+        id="filter-status"
+        name="status_filter"
+        class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="all" {{ 'selected' if status_filter == 'all' or not status_filter else '' }}>All</option>
+        <option value="current" {{ 'selected' if status_filter == 'current' else '' }}>Current Only</option>
+        <option value="former" {{ 'selected' if status_filter == 'former' else '' }}>Former Only</option>
+      </select>
+    </div>
+
+    <div class="lg:col-span-3">
+      <label for="filter-state" class="block text-xs font-semibold text-slate-700 mb-1">State of Origin</label>
+      <select
+        id="filter-state"
+        name="state_slug"
+        class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All 36 States &amp; FCT</option>
+        {% for st in states|default([]) %}
+        <option value="{{ st.slug }}" {{ 'selected' if state_slug == st.slug else '' }}>{{ st.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+
+  <div class="mt-3 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+    <a href="/officials" class="text-xs font-medium text-slate-600 hover:text-slate-900">Reset filters</a>
+    <button type="submit" class="inline-flex items-center rounded-lg bg-emerald-700 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+      Apply Filters
+    </button>
+  </div>
+</form>
+
+<!-- Officials Card Grid -->
+{% if officials %}
+<div class="mt-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+  {% for entry in officials %}
+    {% set person = entry.official %}
+    <article class="bg-white border border-slate-200 rounded-xl p-5 shadow-xs hover:border-emerald-300 transition-colors flex flex-col justify-between">
+      <div>
+        <div class="flex items-start gap-3.5">
+          {{ avatar(person, 'md') }}
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <a href="/officials/{{ person.slug }}" class="text-base font-bold tracking-tight text-slate-900 hover:text-emerald-700">
+                {{ person.name }}
+              </a>
+              {% if person.party_slug %}
+              <span class="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-800">{{ person.party_slug }}</span>
+              {% endif %}
+            </div>
+            {% if person.honorifics %}
+            <p class="text-xs font-medium text-slate-500">{{ person.honorifics }}</p>
+            {% endif %}
+            <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
+              {% if entry.state_name %}
+              <span>{{ entry.state_name }}{% if entry.lga_name %} · {{ entry.lga_name }} LGA{% endif %}</span>
+              {% endif %}
+              {% if person.death_year %}
+              <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">d. {{ person.death_year }}</span>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+
+        {% if entry.current_positions %}
+        <div class="mt-4 space-y-1.5">
+          {% for cp in entry.current_positions[:2] %}
+            {% set pos_obj = cp.position if cp.position is defined else cp %}
+            {% set inst_obj = cp.institution if cp.institution is defined else None %}
+            <div class="rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-2 text-xs">
+              <p class="font-semibold text-emerald-950">{{ pos_obj.title }}</p>
+              {% if inst_obj %}
+              <p class="text-emerald-800">{{ inst_obj.name }}</p>
+              {% endif %}
+            </div>
+          {% endfor %}
+        </div>
+        {% elif person.summary %}
+        <p class="mt-4 line-clamp-2 text-xs text-slate-600 leading-relaxed">{{ person.summary }}</p>
+        {% endif %}
+      </div>
+
+      <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+        <span class="text-slate-500">
+          {% if entry.current_positions %}{{ entry.current_positions|length }} current office{{ '' if entry.current_positions|length == 1 else 's' }}{% else %}Historical / Archive{% endif %}
+        </span>
+        <a href="/officials/{{ person.slug }}" class="font-semibold text-emerald-700 hover:text-emerald-800">View profile &rarr;</a>
+      </div>
+    </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="mt-8 rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center shadow-xs">
+  <h2 class="text-base font-semibold text-slate-900">No officials matched your filters</h2>
+  <p class="mt-1 text-sm text-slate-600">Try clearing the branch or state filter, or search by a surname.</p>
+  <a href="/officials" class="mt-4 inline-flex items-center rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800">Show all officials</a>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar, confidence_badge %}
+
+{% block title %}Nigerian Judiciary &amp; Courts{% endblock %}
+
+{% block content %}
+<div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+  <div>
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">Judicial Bench Watch</span>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Nigerian Judiciary &amp; Courts</h1>
+    <p class="mt-1 text-sm text-slate-600">Track sitting justices and judges across appellate and high courts, statutory retirement alerts, and Nigerian Law School cohorts.</p>
+  </div>
+  <span class="inline-flex items-center self-start rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+    {{ courts|length }} court{{ '' if courts|length == 1 else 's' }} tracked
+  </span>
+</div>
+
+<!-- Statutory Retirement Alerts -->
+{% if retirement_alerts %}
+<section class="mt-6 rounded-xl border border-amber-200 bg-amber-50/70 p-5 shadow-xs">
+  <div class="flex items-center justify-between gap-2">
+    <div>
+      <h2 class="text-sm sm:text-base font-bold text-amber-950">Statutory Judicial Retirement Watch</h2>
+      <p class="text-xs text-amber-800">Judges at or above Nigeria's constitutional retirement age (70 appellate / 65 high court) awaiting tenure confirmation.</p>
+    </div>
+    <span class="rounded-full border border-amber-300 bg-white px-2.5 py-0.5 text-xs font-bold tabular-nums text-amber-900">{{ retirement_alerts|length }} alert{{ '' if retirement_alerts|length == 1 else 's' }}</span>
+  </div>
+  <div class="mt-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+    {% for alert in retirement_alerts %}
+    <div class="rounded-lg border border-amber-200 bg-white p-3.5 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        {% if alert.official_slug is defined and alert.official_slug %}
+        <a href="/officials/{{ alert.official_slug }}" class="font-bold text-slate-900 hover:text-emerald-700">{{ alert.official_name }}</a>
+        {% else %}
+        <span class="font-bold text-slate-900">{{ alert.official_name }}</span>
+        {% endif %}
+        <span class="rounded bg-amber-100 px-2 py-0.5 font-semibold tabular-nums text-amber-900">Age {{ alert.age }} / {{ alert.statutory_limit }}</span>
+      </div>
+      <p class="mt-1 text-slate-700">{{ alert.title }}</p>
+      <p class="mt-0.5 text-slate-500">{{ alert.institution_name }}</p>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<!-- Courts Directory -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <div class="lg:col-span-8 space-y-4">
+    {% if selected_court %}
+    <div class="rounded-xl border border-emerald-200 bg-emerald-50/50 px-4 py-3 flex items-center justify-between text-xs">
+      <span>Showing selected court: <strong class="text-slate-900">{{ selected_court.name }}</strong></span>
+      <a href="/judiciary" class="font-semibold text-emerald-700 hover:underline">Show all courts</a>
+    </div>
+    {% endif %}
+
+    {% if courts %}
+      {% for entry in courts %}
+        {% set court = entry.institution %}
+        <section class="bg-white border border-slate-200 rounded-xl p-5 shadow-xs {{ 'ring-2 ring-emerald-500/30 border-emerald-300' if selected_court and selected_court.id == court.id else '' }}">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 class="text-base sm:text-lg font-bold text-slate-900">
+                <a href="/institutions/{{ court.slug }}" class="hover:text-emerald-700">{{ court.name }}</a>
+              </h2>
+              <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                {% if entry.state_name %}
+                <span class="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium">{{ entry.state_name }}</span>
+                {% endif %}
+                <span class="tabular-nums">{{ entry.current_judges|length }} sitting</span>
+                <span>·</span>
+                <span class="tabular-nums">{{ entry.past_count|default(0) }} historical</span>
+              </div>
+            </div>
+            <a href="/institutions/{{ court.slug }}" class="text-xs font-semibold text-emerald-700 hover:text-emerald-800">Court roster &rarr;</a>
+          </div>
+
+          {% if entry.current_judges %}
+          <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {% for j in entry.current_judges %}
+              {% set judge = j.official %}
+              {% set pos = j.position %}
+              <a href="/officials/{{ judge.slug }}" class="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50/50 p-3 hover:border-emerald-300 hover:bg-white transition-colors">
+                {{ avatar(judge, 'sm') }}
+                <div class="min-w-0">
+                  <p class="truncate text-sm font-semibold text-slate-900">{{ judge.name }}</p>
+                  <p class="truncate text-xs text-slate-600">{{ pos.title }}</p>
+                  {% if judge.bar_call_year %}
+                  <p class="text-[11px] tabular-nums text-emerald-700">Called to Bar {{ judge.bar_call_year }}</p>
+                  {% endif %}
+                </div>
+              </a>
+            {% endfor %}
+          </div>
+          {% else %}
+          <p class="mt-3 text-xs text-slate-500">No corroborated sitting judges recorded for this court yet.</p>
+          {% endif %}
+        </section>
+      {% endfor %}
+    {% else %}
+    <div class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
+      No judicial institutions found.
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- Law School Cohorts Sidebar -->
+  <aside class="lg:col-span-4 space-y-6">
+    <section class="bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
+      <h2 class="text-base font-bold tracking-tight text-slate-900">Nigerian Law School Cohorts</h2>
+      <p class="mt-1 text-xs text-slate-600">Justices, senior advocates, and public officials who shared a Call-to-Bar cohort.</p>
+
+      {% if law_school_cohorts %}
+      <ul class="mt-4 space-y-3">
+        {% for item in law_school_cohorts %}
+          {% set rel = item.relation if item.relation is defined else item %}
+          {% set oa = item.official_a if item.official_a is defined else None %}
+          {% set ob = item.official_b if item.official_b is defined else None %}
+          <li class="rounded-lg border border-slate-200 bg-slate-50/50 p-3 text-xs">
+            <div class="flex flex-wrap items-center gap-1 font-semibold text-slate-900">
+              {% if oa %}
+              <a href="/officials/{{ oa.slug }}" class="hover:text-emerald-700">{{ oa.name }}</a>
+              {% else %}
+              <span>Official #{{ rel.official_a_id|default('') }}</span>
+              {% endif %}
+              <span class="text-slate-400">&harr;</span>
+              {% if ob %}
+              <a href="/officials/{{ ob.slug }}" class="hover:text-emerald-700">{{ ob.name }}</a>
+              {% else %}
+              <span>Official #{{ rel.official_b_id|default('') }}</span>
+              {% endif %}
+            </div>
+            {% if rel.context_label %}
+            <p class="mt-1 text-slate-600">{{ rel.context_label }}</p>
+            {% endif %}
+            <div class="mt-2 flex items-center justify-between">
+              {{ confidence_badge(rel.confidence) }}
+              {% if rel.source_url %}
+              <a href="{{ rel.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">Source &nearr;</a>
+              {% endif %}
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-4 text-xs text-slate-500">No Law School cohort edges computed yet. Run relationship reconciliation in Admin.</p>
+      {% endif %}
+    </section>
+  </aside>
+</div>
+{% endblock %}

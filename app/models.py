@@ -1,0 +1,358 @@
+"""Complete SQLModel schema for gov-insights (Nigeria-first civic & political intelligence)."""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from enum import Enum
+
+from sqlalchemy import UniqueConstraint
+from sqlmodel import Field, SQLModel
+
+
+def utcnow() -> datetime:
+    """Aware UTC timestamp compatible with modern SQLModel UTCDateTime and SQLite/Postgres."""
+    return datetime.now(timezone.utc)
+
+
+REGION_KINDS = ("zone", "state", "lga")
+PUBLICATION_STATUSES = ("verified", "probable", "pending_review", "rejected", "merged")
+INSTITUTION_KINDS = (
+    "ministry",
+    "agency",
+    "legislature",
+    "judiciary",
+    "state_government",
+    "local_government",
+    "political_party",
+    "school",
+    "university",
+    "law_school",
+    "military_academy",
+    "committee",
+    "tribunal",
+    "company",
+    "international_body",
+    "other",
+)
+BRANCHES = (
+    "executive",
+    "legislative",
+    "judicial",
+    "local_government",
+    "agency",
+    "party",
+    "military",
+    "private",
+    "academic",
+    "other",
+)
+MANDATE_KINDS = ("elected", "appointed", "caretaker", "career", "other")
+TEMPORAL_STATUSES = ("current", "former", "historical", "unknown")
+MOVE_KINDS = (
+    "appointment",
+    "confirmation",
+    "election",
+    "swearing_in",
+    "resignation",
+    "retirement",
+    "removal",
+    "suspension",
+    "transfer",
+    "tribunal_assignment",
+)
+MOVE_STATUSES = ("pending", "approved", "rejected")
+MOVE_ORIGINS = ("operator", "extraction")
+MOVE_EVIDENCE_KINDS = ("reported", "observation", "operator")
+OFFICIAL_RELATIONS = (
+    "same_law_school_cohort",
+    "same_school_cohort",
+    "same_school_alumni",
+    "served_on_same_bench",
+    "served_in_same_cabinet",
+    "served_on_same_committee",
+    "worked_together",
+    "grew_up_together",
+    "same_lga_cohort",
+    "appointed_by",
+    "deputy_to",
+    "family_of",
+    "party_ally",
+)
+RELATION_CONTEXT_KINDS = ("institution", "school", "court", "lga", "hometown", "move", "source")
+
+
+class SourceType(str, Enum):
+    RSS = "rss"
+    GOOGLE_NEWS = "google_news"
+    GDELT = "gdelt"
+    WIKIDATA = "wikidata"
+    OFFICIAL = "official"
+
+
+class Country(SQLModel, table=True):
+    code: str = Field(primary_key=True, max_length=8)
+    name: str = Field(index=True)
+    timezone: str = Field(default="Africa/Lagos")
+    active: bool = Field(default=True, index=True)
+
+
+class AdminRegion(SQLModel, table=True):
+    """3-tier administrative geography: geopolitical zone -> state/FCT -> LGA."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(index=True, unique=True)
+    name: str = Field(index=True)
+    kind: str = Field(index=True, description="zone | state | lga")
+    code: str | None = Field(default=None, index=True)
+    country_code: str = Field(default="NG", foreign_key="country.code", index=True)
+    parent_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    capital: str | None = None
+    wikidata_qid: str | None = Field(default=None, index=True)
+
+
+class Official(SQLModel, table=True):
+    """A politician, judge, or public official tracked across tiers."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(index=True, unique=True)
+    name: str = Field(index=True)
+    normalized_name: str = Field(index=True, unique=True)
+    aliases_json: str = Field(default="[]")
+    honorifics: str | None = None
+    wikidata_qid: str | None = Field(default=None, index=True)
+    wikipedia_title: str | None = None
+    portrait_url: str | None = None
+    portrait_path: str | None = None
+    birth_year: int | None = Field(default=None, index=True)
+    death_year: int | None = Field(default=None, index=True)
+    birth_place: str | None = None
+    hometown: str | None = Field(default=None, index=True)
+    state_region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    lga_region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    party_slug: str | None = Field(default=None, index=True)
+    bar_call_year: int | None = Field(default=None, index=True)
+    summary: str | None = None
+    entity_type: str = Field(default="person", index=True)
+    publication_status: str = Field(default="verified", index=True)
+    merged_into_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    active: bool = Field(default=True, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class Institution(SQLModel, table=True):
+    """Ministry, legislature, court, state government, LGA council, agency, party, or school."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(index=True, unique=True)
+    name: str = Field(index=True)
+    normalized_name: str = Field(index=True)
+    kind: str = Field(index=True)
+    parent_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    country_code: str = Field(default="NG", foreign_key="country.code", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    website: str | None = None
+    wikidata_qid: str | None = Field(default=None, index=True)
+    description: str | None = None
+    active: bool = Field(default=True, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class Position(SQLModel, table=True):
+    """A public, judicial, legislative, LGA, or party office held now or previously."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    official_id: int = Field(foreign_key="official.id", index=True)
+    institution_id: int = Field(foreign_key="institution.id", index=True)
+    title: str = Field(index=True)
+    branch: str = Field(default="executive", index=True)
+    mandate_kind: str = Field(default="appointed", index=True)
+    started_on: date | None = Field(default=None, index=True)
+    ended_on: date | None = Field(default=None, index=True)
+    temporal_status: str = Field(default="unknown", index=True)
+    temporal_basis: str | None = None
+    source_name: str
+    source_url: str | None = None
+    last_confirmed_at: datetime | None = Field(default=None, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class OfficeMove(SQLModel, table=True):
+    """Reviewable appointment, confirmation, election, resignation, or retirement."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    official_id: int = Field(foreign_key="official.id", index=True)
+    from_position_id: int | None = Field(default=None, foreign_key="position.id", index=True)
+    to_institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    to_title: str | None = None
+    to_branch: str | None = None
+    to_mandate_kind: str = Field(default="appointed")
+    move_kind: str = Field(default="appointment", index=True)
+    effective_on: date | None = Field(default=None, index=True)
+    source_name: str
+    source_url: str | None = None
+    source_excerpt: str | None = None
+    origin: str = Field(default="extraction", index=True)
+    evidence_kind: str = Field(default="reported", index=True)
+    status: str = Field(default="pending", index=True)
+    auto_approved: bool = Field(default=False)
+    resulting_position_id: int | None = Field(default=None, foreign_key="position.id")
+    reviewed_at: datetime | None = Field(default=None, index=True)
+    review_note: str | None = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class EducationRecord(SQLModel, table=True):
+    """School, university, law school, or military academy attendance for cohort matching."""
+
+    __table_args__ = (
+        UniqueConstraint("official_id", "institution_id", "degree", "start_year", name="uq_education_claim"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    official_id: int = Field(foreign_key="official.id", index=True)
+    institution_id: int = Field(foreign_key="institution.id", index=True)
+    degree: str | None = None
+    field_of_study: str | None = None
+    start_year: int | None = Field(default=None, index=True)
+    end_year: int | None = Field(default=None, index=True)
+    source_name: str
+    source_url: str | None = None
+    wikidata_claim_id: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class OfficialRelation(SQLModel, table=True):
+    """Evidence-backed relationship edge between two officials (official_a_id < official_b_id)."""
+
+    __table_args__ = (UniqueConstraint("relation_key", name="uq_officialrelation_key"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    relation_key: str = Field(index=True)
+    official_a_id: int = Field(foreign_key="official.id", index=True)
+    official_b_id: int = Field(foreign_key="official.id", index=True)
+    relation: str = Field(index=True)
+    context_kind: str = Field(index=True)
+    context_id: int | None = Field(default=None, index=True)
+    context_label: str = ""
+    overlap_start_year: int | None = None
+    overlap_end_year: int | None = None
+    temporal_status: str = Field(default="unknown")
+    evidence: str = Field(default="{}")
+    source_url: str | None = None
+    method: str = Field(default="rule", index=True)
+    confidence: float = Field(default=0.0, index=True)
+    status: str = Field(default="shown", index=True)
+    reason: str | None = None
+    first_seen_at: datetime = Field(default_factory=utcnow)
+    decided_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class Source(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(index=True, unique=True)
+    name: str
+    source_type: str = Field(default=SourceType.RSS.value, index=True)
+    url: str
+    country_code: str = Field(default="NG", foreign_key="country.code", index=True)
+    weight: float = Field(default=1.0)
+    active: bool = Field(default=True, index=True)
+    last_fetched_at: datetime | None = None
+    last_error: str | None = None
+
+
+class CuratedItem(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("url", name="uq_curateditem_url"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    source_id: int = Field(foreign_key="source.id", index=True)
+    external_id: str | None = Field(default=None, index=True)
+    title: str
+    url: str
+    publisher_domain: str = Field(default="", index=True)
+    summary: str | None = None
+    published_at: datetime | None = Field(default=None, index=True)
+    fetched_at: datetime = Field(default_factory=utcnow, index=True)
+    sentiment_score: float = Field(default=0.0)
+    sentiment_label: str = Field(default="neutral", index=True)
+    country_code: str = Field(default="NG", index=True)
+    category: str = Field(default="governance", index=True)
+
+
+class CuratedItemOfficial(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("item_id", "official_id", name="uq_item_official"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    item_id: int = Field(foreign_key="curateditem.id", index=True)
+    official_id: int = Field(foreign_key="official.id", index=True)
+    match_method: str = Field(default="exact")
+    confidence: float = Field(default=1.0)
+
+
+class GkgArticle(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("gkg_record_id", name="uq_gkg_record_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    gkg_record_id: str = Field(index=True)
+    published_at: datetime | None = Field(default=None, index=True)
+    domain: str = Field(default="", index=True)
+    url: str = Field(index=True)
+    title: str = ""
+    themes_json: str = Field(default="[]")
+    locations_json: str = Field(default="[]")
+    persons_json: str = Field(default="[]")
+    organizations_json: str = Field(default="[]")
+    tone: float = Field(default=0.0)
+    nigeria_mentions: int = Field(default=0)
+    fetched_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class AlertSubscription(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    email: str | None = Field(default=None, index=True)
+    webhook_url: str | None = None
+    official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    keyword: str | None = Field(default=None, index=True)
+    active: bool = Field(default=True, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class AlertEvent(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    subscription_id: int = Field(foreign_key="alertsubscription.id", index=True)
+    title: str
+    body: str
+    url: str | None = None
+    status: str = Field(default="queued", index=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class Correction(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    claim_summary: str
+    correction_text: str
+    evidence_url: str | None = None
+    submitter_name: str | None = None
+    submitter_email: str | None = None
+    status: str = Field(default="pending", index=True)
+    review_note: str | None = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    reviewed_at: datetime | None = None
+
+
+class SystemSetting(SQLModel, table=True):
+    key: str = Field(primary_key=True)
+    value: str
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class OperationalRun(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    job_name: str = Field(index=True)
+    status: str = Field(default="running", index=True)
+    started_at: datetime = Field(default_factory=utcnow, index=True)
+    finished_at: datetime | None = None
+    summary_json: str = Field(default="{}")
+    error: str | None = None

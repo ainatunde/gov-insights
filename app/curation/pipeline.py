@@ -1,0 +1,57 @@
+"""End-to-end curation pipeline orchestration for gov-insights."""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+from sqlmodel import Session
+
+from app.curation.career_news import process_curated_moves
+from app.curation.gdelt_gkg import ingest_gdelt_latest
+from app.curation.google_news import ingest_google_news_beats, ingest_google_news_targeted
+from app.curation.rss import ingest_rss_sources
+from app.models import OperationalRun, utcnow
+from app.people.temporal import reconcile as reconcile_temporal
+from app.relationships.inference import reconcile_relationships
+
+log = logging.getLogger("curation.pipeline")
+
+
+def run_all_curation(session: Session) -> dict[str, Any]:
+    """Run RSS, Google News beats + targeted, GDELT, move extraction, and temporal/relationship reconciliation."""
+    run = OperationalRun(job_name="curation_pipeline", status="running")
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+
+    stages: dict[str, Any] = {}
+    errors: list[str] = []
+
+    steps = (
+        ("rss", lambda: ingest_rss_sources(session)),
+        ("google_news_beats", lambda: ingest_google_news_beats(session)),
+        ("google_news_targeted", lambda: ingest_google_news_targeted(session)),
+        ("gdelt_gkg", lambda: ingest_gdelt_latest(session)),
+        ("career_moves", lambda: process_curated_moves(session)),
+        ("temporal_reconcile", lambda: reconcile_temporal(session)),
+        ("relationships_reconcile", lambda: reconcile_relationships(session)),
+    )
+
+    for name, fn in steps:
+        try:
+            stages[name] = fn()
+        except Exception as exc:  # noqa: BLE001
+            session.rollback()
+            err = f"{name}: {type(exc).__name__}: {exc}"[:200]
+            log.warning("Pipeline stage %s failed: %s", name, err)
+            stages[name] = {"status": "error", "error": err}
+            errors.append(err)
+
+    run.status = "partial_error" if errors else "ok"
+    run.finished_at = utcnow()
+    run.summary_json = json.dumps(stages, default=str)
+    run.error = "; ".join(errors)[:500] if errors else None
+    session.add(run)
+    session.commit()
+    return {"run_id": run.id, "status": run.status, "stages": stages, "errors": errors}

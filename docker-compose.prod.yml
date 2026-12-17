@@ -1,0 +1,68 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    shm_size: 256m
+    environment:
+      POSTGRES_USER: govinsights
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: govinsights
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U govinsights"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis-queue:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "96mb", "--maxmemory-policy", "noeviction", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes: ["redis_queue_data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis-cache:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes: ["redis_cache_data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://govinsights:${POSTGRES_PASSWORD}@db:5432/govinsights
+      REDIS_URL: redis://redis-queue:6379/0
+      REDIS_CACHE_URL: redis://redis-cache:6379/0
+      USE_TASK_QUEUE: "true"
+      AUTO_CREATE_SCHEMA: "false"
+      USE_MIGRATIONS: "false"
+      DEBUG: "false"
+      APP_HOSTNAME: ${APP_HOSTNAME:-localhost}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY}
+      ADMIN_TRUSTED_ORIGINS: ${ADMIN_TRUSTED_ORIGINS:-}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET}
+    volumes:
+      - vault_data:/app/data/vault
+
+volumes:
+  pgdata:
+  redis_queue_data:
+  redis_cache_data:
+  vault_data:

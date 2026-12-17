@@ -1,0 +1,642 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar, temporal_badge, confidence_badge, initials_for %}
+
+{% block title %}{{ official.name }}{% endblock %}
+
+{% block content %}
+{% if alert_saved %}
+<div class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 shadow-xs" role="status">
+  Alert subscription saved. You will be notified of verified office moves and news updates for {{ official.name }}.
+</div>
+{% endif %}
+{% if correction_saved %}
+<div class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 shadow-xs" role="status">
+  Correction submitted for editorial review. Thank you for contributing verifiable evidence.
+</div>
+{% endif %}
+
+<!-- Breadcrumb -->
+<nav class="mb-4 flex items-center gap-2 text-xs text-slate-500" aria-label="Breadcrumb">
+  <a href="/" class="hover:text-emerald-700">Home</a>
+  <span>/</span>
+  <a href="/officials" class="hover:text-emerald-700">Officials</a>
+  <span>/</span>
+  <span class="font-medium text-slate-800 truncate">{{ official.name }}</span>
+</nav>
+
+<!-- Profile Header -->
+<section class="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs">
+  <div class="flex flex-col md:flex-row md:items-start justify-between gap-6">
+    <div class="flex items-start gap-4 sm:gap-5">
+      {{ avatar(official, 'xl') }}
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">{{ official.name }}</h1>
+          {% if official.party_slug %}
+          <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold uppercase text-emerald-800">{{ official.party_slug }}</span>
+          {% endif %}
+          {% if official.death_year %}
+          <span class="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">Deceased ({{ official.death_year }})</span>
+          {% endif %}
+        </div>
+
+        {% if official.honorifics %}
+        <p class="mt-1 text-sm font-medium text-slate-600">{{ official.honorifics }}</p>
+        {% endif %}
+
+        {% if official.summary %}
+        <p class="mt-3 max-w-3xl text-sm text-slate-700 leading-relaxed">{{ official.summary }}</p>
+        {% endif %}
+
+        <dl class="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600">
+          {% if state or lga %}
+          <div class="flex items-center gap-1.5">
+            <dt class="font-semibold text-slate-800">Origin:</dt>
+            <dd>
+              {% if lga %}{{ lga.name }} LGA{% if state %}, {% endif %}{% endif %}
+              {% if state %}{{ state.name }}{% endif %}
+            </dd>
+          </div>
+          {% endif %}
+          {% if official.hometown %}
+          <div class="flex items-center gap-1.5">
+            <dt class="font-semibold text-slate-800">Hometown:</dt>
+            <dd>{{ official.hometown }}</dd>
+          </div>
+          {% endif %}
+          {% if official.birth_year %}
+          <div class="flex items-center gap-1.5">
+            <dt class="font-semibold text-slate-800">Born:</dt>
+            <dd class="tabular-nums">{{ official.birth_year }}{% if official.death_year %} – {{ official.death_year }}{% endif %}</dd>
+          </div>
+          {% endif %}
+          {% if official.bar_call_year %}
+          <div class="flex items-center gap-1.5">
+            <dt class="font-semibold text-slate-800">Nigerian Bar Call:</dt>
+            <dd class="tabular-nums">{{ official.bar_call_year }}</dd>
+          </div>
+          {% endif %}
+        </dl>
+      </div>
+    </div>
+
+    <!-- External Knowledge Graph & Pathfinder Quick Links -->
+    <div class="flex flex-wrap md:flex-col items-start md:items-end gap-2 shrink-0">
+      <a href="/connections?a={{ official.slug }}" class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Find connection path &rarr;
+      </a>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        {% if official.wikipedia_title %}
+        <a href="https://en.wikipedia.org/wiki/{{ official.wikipedia_title | replace(' ', '_') }}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-white hover:border-emerald-300">
+          Wikipedia &nearr;
+        </a>
+        {% endif %}
+        {% if official.wikidata_qid %}
+        <a href="https://www.wikidata.org/wiki/{{ official.wikidata_qid }}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-white hover:border-emerald-300">
+          {{ official.wikidata_qid }} &nearr;
+        </a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Main 3-Part Editorial Sections -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Primary Content Column -->
+  <div class="lg:col-span-8 space-y-6">
+    <!-- 1. What They Are Doing Right Now -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Current Mandate</span>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">What they are doing right now</h2>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ current_positions|length }} corroborated office{{ '' if current_positions|length == 1 else 's' }}
+        </span>
+      </div>
+
+      {% if current_positions %}
+      <div class="mt-4 space-y-3">
+        {% for row in current_positions %}
+          {% set pos = row.position %}
+          {% set inst = row.institution %}
+          <div class="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 class="text-sm sm:text-base font-bold text-slate-900">{{ pos.title }}</h3>
+                {% if inst %}
+                <p class="mt-0.5 text-xs sm:text-sm font-medium text-emerald-800">
+                  <a href="/institutions/{{ inst.slug }}" class="hover:underline">{{ inst.name }}</a>
+                </p>
+                {% endif %}
+              </div>
+              <div class="flex items-center gap-1.5">
+                {{ temporal_badge(pos.temporal_status) }}
+                <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">{{ pos.mandate_kind|default('appointed') }}</span>
+              </div>
+            </div>
+            <div class="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+              {% if pos.started_on %}
+              <span class="tabular-nums">Started: {{ pos.started_on }}</span>
+              {% endif %}
+              {% if pos.last_confirmed_at %}
+              <span class="tabular-nums">Last confirmed: {{ pos.last_confirmed_at.strftime('%d %b %Y') if pos.last_confirmed_at.strftime is defined else pos.last_confirmed_at }}</span>
+              {% endif %}
+              <span>Source: {{ pos.source_name }}</span>
+              {% if pos.source_url %}
+              <a href="{{ pos.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">Verify source &nearr;</a>
+              {% endif %}
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+        No corroborated current public office is on record right now.
+      </p>
+      {% endif %}
+
+      {% if unknown_positions %}
+      <div class="mt-5 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+        <h3 class="text-xs font-bold uppercase tracking-wider text-amber-800">Pending Corroboration (Knowledge Graph Only)</h3>
+        <ul class="mt-2 space-y-2 text-xs text-slate-700">
+          {% for row in unknown_positions %}
+            {% set pos = row.position %}
+            {% set inst = row.institution %}
+            <li class="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <span class="font-semibold text-slate-900">{{ pos.title }}</span>
+                {% if inst %} at <a href="/institutions/{{ inst.slug }}" class="text-emerald-700 hover:underline">{{ inst.name }}</a>{% endif %}
+              </span>
+              <span class="text-slate-500">{{ pos.source_name }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+
+      <!-- Sentiment Bar & Recent News Mentions -->
+      <div class="mt-6 pt-5 border-t border-slate-100">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-slate-900">Recent News &amp; Coverage Sentiment</h3>
+          {% set sent = sentiment_summary|default({'positive': 0, 'neutral': 0, 'negative': 0, 'total': 0}) %}
+          {% set tot = sent.total|default(0) %}
+          <span class="text-xs text-slate-500 tabular-nums">{{ tot }} matched mention{{ '' if tot == 1 else 's' }}</span>
+        </div>
+
+        {% if tot > 0 %}
+        {% set pos_pct = ((sent.positive / tot) * 100) | round(1) %}
+        {% set neu_pct = ((sent.neutral / tot) * 100) | round(1) %}
+        {% set neg_pct = ((sent.negative / tot) * 100) | round(1) %}
+        <div class="mt-2.5">
+          <div class="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100 border border-slate-200">
+            {% if pos_pct > 0 %}<div class="bg-emerald-600" style="width: {{ pos_pct }}%" title="Positive: {{ sent.positive }}"></div>{% endif %}
+            {% if neu_pct > 0 %}<div class="bg-slate-400" style="width: {{ neu_pct }}%" title="Neutral: {{ sent.neutral }}"></div>{% endif %}
+            {% if neg_pct > 0 %}<div class="bg-rose-500" style="width: {{ neg_pct }}%" title="Negative: {{ sent.negative }}"></div>{% endif %}
+          </div>
+          <div class="mt-1.5 flex flex-wrap items-center gap-4 text-[11px] text-slate-600 tabular-nums">
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-emerald-600"></span>Positive: {{ sent.positive }}</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-slate-400"></span>Neutral: {{ sent.neutral }}</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-rose-500"></span>Negative: {{ sent.negative }}</span>
+          </div>
+        </div>
+        {% endif %}
+
+        {% if news_items %}
+        <div class="mt-4 space-y-2.5">
+          {% for item in news_items %}
+          <article class="rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+            <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span class="font-semibold text-slate-700">{{ item.publisher_domain|default('News') }}</span>
+              {% if item.published_at %}
+              <time class="tabular-nums">{{ item.published_at.strftime('%d %b %Y') if item.published_at.strftime is defined else item.published_at }}</time>
+              {% endif %}
+            </div>
+            <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer" class="mt-1 block text-xs sm:text-sm font-semibold text-slate-900 hover:text-emerald-700">{{ item.title }}</a>
+          </article>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="mt-3 text-xs text-slate-500">No recent news articles linked to this official yet.</p>
+        {% endif %}
+      </div>
+    </section>
+
+    <!-- 2. What They Have Done Before -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Career &amp; Academic Record</span>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">What they have done before</h2>
+
+      {% if past_positions %}
+      <ol class="mt-4 relative border-l border-slate-200 ml-2.5 space-y-5">
+        {% for row in past_positions %}
+          {% set pos = row.position %}
+          {% set inst = row.institution %}
+          <li class="pl-5 relative">
+            <span class="absolute -left-1.5 top-1.5 h-3 w-3 rounded-full border-2 border-white bg-emerald-600"></span>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-slate-900">{{ pos.title }}</h3>
+              {{ temporal_badge(pos.temporal_status) }}
+            </div>
+            {% if inst %}
+            <p class="text-xs sm:text-sm font-medium text-emerald-700">
+              <a href="/institutions/{{ inst.slug }}" class="hover:underline">{{ inst.name }}</a>
+            </p>
+            {% endif %}
+            <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+              {% if pos.started_on or pos.ended_on %}
+              <span class="tabular-nums">{{ pos.started_on|default('?') }} – {{ pos.ended_on|default('Present') }}</span>
+              {% endif %}
+              <span>Source: {{ pos.source_name }}</span>
+              {% if pos.source_url %}
+              <a href="{{ pos.source_url }}" target="_blank" rel="noopener noreferrer" class="text-emerald-700 hover:underline">Source &nearr;</a>
+              {% endif %}
+            </div>
+          </li>
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="mt-3 text-sm text-slate-600">No historical positions recorded yet.</p>
+      {% endif %}
+
+      <!-- Education & Schools -->
+      <div class="mt-6 pt-5 border-t border-slate-100">
+        <h3 class="text-sm font-bold text-slate-900">Education &amp; Alma Maters</h3>
+        {% if educations %}
+        <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {% for row in educations %}
+            {% set edu = row.edu %}
+            {% set inst = row.institution %}
+            <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <p class="text-xs sm:text-sm font-semibold text-slate-900">
+                {% if inst %}
+                <a href="/institutions/{{ inst.slug }}" class="hover:text-emerald-700">{{ inst.name }}</a>
+                {% else %}
+                Institution
+                {% endif %}
+              </p>
+              {% if edu.degree or edu.field_of_study %}
+              <p class="mt-0.5 text-xs text-slate-600">{{ edu.degree|default('') }}{% if edu.degree and edu.field_of_study %} · {% endif %}{{ edu.field_of_study|default('') }}</p>
+              {% endif %}
+              {% if edu.start_year or edu.end_year %}
+              <p class="mt-1 text-[11px] font-medium tabular-nums text-slate-500">{{ edu.start_year|default('?') }} – {{ edu.end_year|default('?') }}</p>
+              {% endif %}
+            </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="mt-2 text-xs text-slate-500">No education records attached yet.</p>
+        {% endif %}
+      </div>
+    </section>
+
+    <!-- 3. How They Are Connected -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Relationship Graph</span>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">How they are connected</h2>
+        </div>
+        <a href="/connections?a={{ official.slug }}" class="text-xs font-semibold text-emerald-700 hover:text-emerald-800">Open Pathfinder &rarr;</a>
+      </div>
+
+      {% if network and network.links %}
+      <!-- Relation Filter Pills -->
+      <div id="ego-filter-pills" class="mt-4 flex flex-wrap items-center gap-1.5">
+        <button type="button" data-rel="all" class="ego-pill rounded-full border border-emerald-600 bg-emerald-700 px-3 py-1 text-xs font-semibold text-white">
+          All ({{ network.links|length }})
+        </button>
+        {% for rel_key, items in network.grouped.items() %}
+        <button type="button" data-rel="{{ rel_key }}" class="ego-pill rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50">
+          {{ items[0].relation_label }} ({{ items|length }})
+        </button>
+        {% endfor %}
+      </div>
+
+      <!-- Inline SVG Ego-Network -->
+      <div class="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3 overflow-hidden">
+        <svg id="ego-svg" viewBox="0 0 640 380" class="w-full h-auto" role="img" aria-label="Interactive ego-network diagram for {{ official.name }}"></svg>
+        <p id="ego-hover-caption" class="mt-2 text-center text-xs text-slate-600 min-h-[1rem]">
+          Click any connected official node to inspect their profile, or filter by relationship above.
+        </p>
+      </div>
+
+      <script type="application/json" id="ego-network-data">{{ network | tojson }}</script>
+      <script>
+        (function () {
+          var dataEl = document.getElementById('ego-network-data');
+          var svg = document.getElementById('ego-svg');
+          var caption = document.getElementById('ego-hover-caption');
+          if (!dataEl || !svg) return;
+
+          var payload = JSON.parse(dataEl.textContent || '{}');
+          var allLinks = payload.links || [];
+          var centerNode = (payload.nodes || []).find(function (n) { return n.is_center; }) || { name: '{{ official.name | e }}', slug: '{{ official.slug | e }}' };
+
+          function initials(name) {
+            var parts = (name || 'NG').trim().split(/\s+/);
+            if (parts.length > 1) return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+            return (parts[0] || 'NG').slice(0, 2).toUpperCase();
+          }
+
+          function shortName(name) {
+            var parts = (name || '').trim().split(/\s+/);
+            if (parts.length <= 2) return name;
+            return parts[0] + ' ' + parts[parts.length - 1];
+          }
+
+          function svgEl(tag, attrs) {
+            var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            for (var k in attrs) {
+              if (Object.prototype.hasOwnProperty.call(attrs, k)) {
+                el.setAttribute(k, attrs[k]);
+              }
+            }
+            return el;
+          }
+
+          function render(filterRel) {
+            while (svg.firstChild) svg.removeChild(svg.firstChild);
+            var filtered = filterRel === 'all' ? allLinks : allLinks.filter(function (l) { return l.relation === filterRel; });
+
+            // Deduplicate peers keeping highest-confidence link per peer for clean node layout
+            var byPeer = {};
+            filtered.forEach(function (l) {
+              var pid = l.peer && l.peer.id;
+              if (!pid) return;
+              if (!byPeer[pid]) byPeer[pid] = [];
+              byPeer[pid].push(l);
+            });
+            var peerIds = Object.keys(byPeer).slice(0, 14);
+            var cx = 320, cy = 190;
+
+            // Background concentric guide ring
+            svg.appendChild(svgEl('circle', {
+              cx: cx, cy: cy, r: 132,
+              fill: 'none', stroke: '#E2E8F0', 'stroke-width': '1', 'stroke-dasharray': '4 4'
+            }));
+
+            // Draw links & peer nodes
+            peerIds.forEach(function (pid, idx) {
+              var linksForPeer = byPeer[pid];
+              var primary = linksForPeer[0];
+              var angle = (idx / Math.max(peerIds.length, 1)) * Math.PI * 2 - Math.PI / 2;
+              var radius = peerIds.length > 9 ? (idx % 2 === 0 ? 142 : 112) : 132;
+              var px = cx + Math.cos(angle) * radius;
+              var py = cy + Math.sin(angle) * radius;
+
+              var line = svgEl('line', {
+                x1: cx, y1: cy, x2: px, y2: py,
+                stroke: primary.confidence >= 0.85 ? '#059669' : '#94A3B8',
+                'stroke-width': primary.confidence >= 0.85 ? '2' : '1.5',
+                'stroke-opacity': '0.65'
+              });
+              svg.appendChild(line);
+
+              var anchor = svgEl('a', { href: '/officials/' + encodeURIComponent(primary.peer.slug) });
+              var g = svgEl('g', { style: 'cursor:pointer;' });
+
+              var circle = svgEl('circle', {
+                cx: px, cy: py, r: 20,
+                fill: '#FFFFFF',
+                stroke: '#008751',
+                'stroke-width': '2'
+              });
+              g.appendChild(circle);
+
+              var txt = svgEl('text', {
+                x: px, y: py + 4,
+                'text-anchor': 'middle',
+                'font-size': '11',
+                'font-weight': '700',
+                fill: '#065F46'
+              });
+              txt.textContent = initials(primary.peer.name);
+              g.appendChild(txt);
+
+              var lblY = py + (Math.sin(angle) > 0.35 ? 34 : -26);
+              var lbl = svgEl('text', {
+                x: px, y: lblY,
+                'text-anchor': 'middle',
+                'font-size': '10.5',
+                'font-weight': '600',
+                fill: '#0F172A'
+              });
+              lbl.textContent = shortName(primary.peer.name);
+              g.appendChild(lbl);
+
+              g.addEventListener('mouseenter', function () {
+                circle.setAttribute('fill', '#ECFDF5');
+                line.setAttribute('stroke-width', '3');
+                line.setAttribute('stroke-opacity', '1');
+                if (caption) {
+                  caption.textContent = primary.peer.name + ' — ' + primary.relation_label + (primary.context_label ? ' (' + primary.context_label + ')' : '');
+                }
+              });
+              g.addEventListener('mouseleave', function () {
+                circle.setAttribute('fill', '#FFFFFF');
+                line.setAttribute('stroke-width', primary.confidence >= 0.85 ? '2' : '1.5');
+                line.setAttribute('stroke-opacity', '0.65');
+              });
+
+              anchor.appendChild(g);
+              svg.appendChild(anchor);
+            });
+
+            // Center Node
+            svg.appendChild(svgEl('circle', {
+              cx: cx, cy: cy, r: 30,
+              fill: '#008751', stroke: '#ECFDF5', 'stroke-width': '4'
+            }));
+            var centerTxt = svgEl('text', {
+              x: cx, y: cy + 5,
+              'text-anchor': 'middle',
+              'font-size': '13',
+              'font-weight': '700',
+              fill: '#FFFFFF'
+            });
+            centerTxt.textContent = initials(centerNode.name);
+            svg.appendChild(centerTxt);
+
+            var centerLbl = svgEl('text', {
+              x: cx, y: cy + 45,
+              'text-anchor': 'middle',
+              'font-size': '11.5',
+              'font-weight': '700',
+              fill: '#0F172A'
+            });
+            centerLbl.textContent = shortName(centerNode.name);
+            svg.appendChild(centerLbl);
+          }
+
+          render('all');
+
+          document.querySelectorAll('.ego-pill').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              document.querySelectorAll('.ego-pill').forEach(function (b) {
+                b.className = 'ego-pill rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50';
+              });
+              btn.className = 'ego-pill rounded-full border border-emerald-600 bg-emerald-700 px-3 py-1 text-xs font-semibold text-white';
+              render(btn.getAttribute('data-rel') || 'all');
+            });
+          });
+        })();
+      </script>
+
+      <!-- Grouped Evidence Cards -->
+      {% set sections = [
+        ('Worked Together / Same Bench / Same Cabinet', ['worked_together', 'served_on_same_bench', 'served_in_same_cabinet', 'served_on_same_committee', 'party_ally']),
+        ('Same School & Law School', ['same_law_school_cohort', 'same_school_cohort', 'same_school_alumni']),
+        ('Same LGA Cohort', ['same_lga_cohort', 'grew_up_together']),
+        ('Appointments & Family', ['appointed_by', 'deputy_to', 'family_of'])
+      ] %}
+      <div class="mt-5 space-y-4">
+        {% for group_title, keys in sections %}
+          {% set group_items = [] %}
+          {% for k in keys %}
+            {% if network.grouped.get(k) %}
+              {% for item in network.grouped.get(k) %}
+                {% set _ = group_items.append(item) %}
+              {% endfor %}
+            {% endif %}
+          {% endfor %}
+          {% if group_items %}
+          <div class="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+            <h3 class="text-sm font-bold text-slate-900">{{ group_title }}</h3>
+            <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {% for edge in group_items %}
+              <div class="rounded-lg border border-slate-200 bg-white p-3.5 shadow-xs">
+                <div class="flex items-start justify-between gap-2">
+                  <a href="/officials/{{ edge.peer.slug }}" class="text-sm font-semibold text-slate-900 hover:text-emerald-700">
+                    {{ edge.peer.name }}
+                  </a>
+                  {{ confidence_badge(edge.confidence) }}
+                </div>
+                <p class="mt-1 text-xs font-medium text-emerald-700">{{ edge.relation_label }}</p>
+                {% if edge.context_label %}
+                <p class="mt-1 text-xs text-slate-600">{{ edge.context_label }}</p>
+                {% endif %}
+                <div class="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+                  <span class="capitalize">{{ edge.method|default('rule') }} · {{ edge.temporal_status|default('verified') }}</span>
+                  {% if edge.source_url %}
+                  <a href="{{ edge.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">Evidence &nearr;</a>
+                  {% endif %}
+                </div>
+              </div>
+              {% endfor %}
+            </div>
+          </div>
+          {% endif %}
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+        No verified connection edges recorded for {{ official.name }} yet.
+      </p>
+      {% endif %}
+    </section>
+  </div>
+
+  <!-- Sidebar: Follow Alerts & Right-of-Reply Correction -->
+  <aside class="lg:col-span-4 space-y-6">
+    <!-- Follow / Alert Subscription Form -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
+      <h2 class="text-base font-bold tracking-tight text-slate-900">Follow &amp; Alerts</h2>
+      <p class="mt-1 text-xs text-slate-600">Get notified when {{ official.name }} receives a new appointment, bench transfer, or press mention.</p>
+      <form action="/officials/{{ official.slug }}/follow" method="post" class="mt-4 space-y-3">
+        <div>
+          <label for="follow-email" class="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
+          <input
+            id="follow-email"
+            name="email"
+            type="email"
+            required
+            placeholder="you@example.com"
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+        <div>
+          <label for="follow-keyword" class="block text-xs font-semibold text-slate-700 mb-1">Optional Topic Keyword</label>
+          <input
+            id="follow-keyword"
+            name="keyword"
+            type="text"
+            placeholder="e.g. tribunal, budget, ministry"
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+        <button type="submit" class="w-full rounded-lg bg-emerald-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Subscribe to Alerts
+        </button>
+      </form>
+    </section>
+
+    <!-- Submit a Correction / Right-of-Reply Form -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
+      <h2 class="text-base font-bold tracking-tight text-slate-900">Submit a Correction / Right-of-Reply</h2>
+      <p class="mt-1 text-xs text-slate-600">Spot an outdated office, tenure end date, or factual error? Submit evidence for editorial verification.</p>
+      <form action="/officials/{{ official.slug }}/correction" method="post" class="mt-4 space-y-3">
+        <div>
+          <label for="corr-claim" class="block text-xs font-semibold text-slate-700 mb-1">Claim to Correct</label>
+          <input
+            id="corr-claim"
+            name="claim_summary"
+            type="text"
+            required
+            placeholder="e.g. End date for Senate Committee Chair"
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+        <div>
+          <label for="corr-text" class="block text-xs font-semibold text-slate-700 mb-1">Correction &amp; Context</label>
+          <textarea
+            id="corr-text"
+            name="correction_text"
+            rows="3"
+            required
+            placeholder="Provide the accurate record and date..."
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          ></textarea>
+        </div>
+        <div>
+          <label for="corr-url" class="block text-xs font-semibold text-slate-700 mb-1">Evidence URL</label>
+          <input
+            id="corr-url"
+            name="evidence_url"
+            type="url"
+            placeholder="https://..."
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label for="corr-name" class="block text-xs font-semibold text-slate-700 mb-1">Your Name</label>
+            <input
+              id="corr-name"
+              name="submitter_name"
+              type="text"
+              placeholder="Optional"
+              class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            />
+          </div>
+          <div>
+            <label for="corr-email" class="block text-xs font-semibold text-slate-700 mb-1">Your Email</label>
+            <input
+              id="corr-email"
+              name="submitter_email"
+              type="email"
+              placeholder="Optional"
+              class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            />
+          </div>
+        </div>
+        <button type="submit" class="w-full rounded-lg border border-emerald-700 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-emerald-800 hover:bg-emerald-50 transition-colors">
+          Submit for Review
+        </button>
+      </form>
+    </section>
+  </aside>
+</div>
+{% endblock %}

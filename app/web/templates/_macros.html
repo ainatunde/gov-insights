@@ -1,0 +1,68 @@
+{% macro initials_for(name) -%}
+{%- set parts = (name or 'NG').strip().split() -%}
+{%- if parts|length > 1 and parts[0]|length > 0 and parts[-1]|length > 0 -%}
+{{ (parts[0][0] ~ parts[-1][0]) | upper }}
+{%- elif parts|length == 1 and parts[0]|length > 1 -%}
+{{ parts[0][:2] | upper }}
+{%- elif parts|length == 1 and parts[0]|length == 1 -%}
+{{ parts[0][0] | upper }}
+{%- else -%}
+NG
+{%- endif -%}
+{%- endmacro %}
+
+{% macro avatar(official, size='md') -%}
+{%- set name = official.name if official is mapping else official.name|default('Official') -%}
+{%- set p_path = official.portrait_path if official is mapping else official.portrait_path|default('') -%}
+{%- set p_url = official.portrait_url if official is mapping else official.portrait_url|default('') -%}
+{%- set src = p_path or p_url -%}
+{%- set sizes = {
+  'xs': 'h-8 w-8 text-xs rounded-lg',
+  'sm': 'h-10 w-10 text-xs rounded-xl',
+  'md': 'h-12 w-12 text-sm rounded-xl',
+  'lg': 'h-16 w-16 text-lg rounded-2xl',
+  'xl': 'h-20 w-20 text-xl rounded-2xl'
+} -%}
+{%- set cls = sizes.get(size, sizes['md']) -%}
+<div class="relative inline-flex shrink-0 select-none items-center justify-center {{ cls }} overflow-hidden border border-emerald-200 bg-emerald-50 font-semibold tracking-tight text-emerald-800">
+  {% if src %}
+  <img
+    src="{{ src }}"
+    alt="{{ name }}"
+    loading="lazy"
+    class="h-full w-full object-cover"
+    onerror="this.classList.add('hidden'); if (this.nextElementSibling) { this.nextElementSibling.classList.remove('hidden'); }"
+  />
+  <span class="hidden h-full w-full items-center justify-center bg-gradient-to-br from-emerald-50 via-white to-slate-100 text-emerald-800 font-semibold">{{ initials_for(name) }}</span>
+  {% else %}
+  <span class="flex h-full w-full items-center justify-center bg-gradient-to-br from-emerald-50 via-white to-slate-100 text-emerald-800 font-semibold">{{ initials_for(name) }}</span>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{% macro temporal_badge(status) -%}
+{%- set s = (status or 'unknown') | lower -%}
+{%- if s == 'current' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>Current
+</span>
+{%- elif s == 'former' -%}
+<span class="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-800">Former</span>
+{%- elif s == 'historical' -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">Historical</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800">Unverified</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro confidence_badge(score) -%}
+{%- set val = (score or 0) | float -%}
+{%- set pct = (val * 100) | round | int if val <= 1.0 else (val | round | int) -%}
+{%- if pct >= 85 -%}
+<span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-medium tabular-nums text-emerald-800">{{ pct }}% confidence</span>
+{%- elif pct >= 60 -%}
+<span class="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-xs font-medium tabular-nums text-sky-800">{{ pct }}% confidence</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium tabular-nums text-amber-800">{{ pct }}% confidence</span>
+{%- endif -%}
+{%- endmacro %}

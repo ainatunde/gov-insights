@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar, confidence_badge %}
+
+{% block title %}Connection Pathfinder{% endblock %}
+
+{% block content %}
+<div>
+  <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">Institutional &amp; Cohort Graph</span>
+  <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">How Are Two Officials Connected?</h1>
+  <p class="mt-1 text-sm text-slate-600">Trace shortest verified paths across Nigerian cabinets, court benches, Law School cohorts, alma maters, LGA cohorts, and appointments.</p>
+</div>
+
+<!-- Pathfinder Form -->
+<form action="/connections" method="get" class="mt-5 bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
+  <div class="grid grid-cols-1 md:grid-cols-11 gap-3 items-end">
+    <div class="md:col-span-5">
+      <label for="select-a" class="block text-xs font-semibold text-slate-700 mb-1">First Official</label>
+      <select id="select-a" name="a" required class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+        <option value="">Choose an official...</option>
+        {% for off in officials|default([]) %}
+        <option value="{{ off.slug }}" {{ 'selected' if official_a and official_a.id == off.id else '' }}>{{ off.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="hidden md:flex md:col-span-1 items-center justify-center pb-2 text-slate-400 font-bold">&harr;</div>
+
+    <div class="md:col-span-5">
+      <label for="select-b" class="block text-xs font-semibold text-slate-700 mb-1">Second Official</label>
+      <select id="select-b" name="b" required class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+        <option value="">Choose a second official...</option>
+        {% for off in officials|default([]) %}
+        <option value="{{ off.slug }}" {{ 'selected' if official_b and official_b.id == off.id else '' }}>{{ off.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+
+  <div class="mt-4 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+    <span class="text-xs text-slate-500">BFS shortest-path search up to 4 hops over verified edges.</span>
+    <button type="submit" class="inline-flex items-center rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+      Trace Connection
+    </button>
+  </div>
+</form>
+
+{% if searched %}
+  <section class="mt-6">
+    {% if official_a and official_b %}
+    <div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div class="flex items-center gap-2">
+        {{ avatar(official_a, 'sm') }}
+        <a href="/officials/{{ official_a.slug }}" class="text-sm font-bold text-slate-900 hover:text-emerald-700">{{ official_a.name }}</a>
+      </div>
+      <span class="text-xs font-semibold text-slate-400">&rarr;</span>
+      <div class="flex items-center gap-2">
+        {{ avatar(official_b, 'sm') }}
+        <a href="/officials/{{ official_b.slug }}" class="text-sm font-bold text-slate-900 hover:text-emerald-700">{{ official_b.name }}</a>
+      </div>
+      <span class="ml-auto rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+        {{ paths|length }} path{{ '' if paths|length == 1 else 's' }} found
+      </span>
+    </div>
+    {% endif %}
+
+    {% if paths %}
+    <div class="space-y-4">
+      {% for p in paths %}
+      <article class="bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
+        <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <h2 class="text-sm font-bold text-slate-900">Connection Chain #{{ loop.index }}</h2>
+          <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+            {{ p.hops }} hop{{ '' if p.hops == 1 else 's' }}
+          </span>
+        </div>
+
+        <ol class="mt-4 space-y-3">
+          {% for step in p.steps %}
+          <li class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 text-sm">
+                <a href="/officials/{{ step.from.slug }}" class="font-bold text-slate-900 hover:text-emerald-700">{{ step.from.name }}</a>
+                <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+                  {{ step.relation_label }}
+                </span>
+                <a href="/officials/{{ step.to.slug }}" class="font-bold text-slate-900 hover:text-emerald-700">{{ step.to.name }}</a>
+              </div>
+              {{ confidence_badge(step.confidence) }}
+            </div>
+
+            <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span>{{ step.context_label|default('Corroborated institutional or cohort record') }}</span>
+              {% if step.source_url %}
+              <a href="{{ step.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">Evidence &nearr;</a>
+              {% endif %}
+            </div>
+          </li>
+          {% endfor %}
+        </ol>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center shadow-xs">
+      <h2 class="text-base font-semibold text-slate-900">No verified path found within 4 hops</h2>
+      <p class="mt-1 text-sm text-slate-600">
+        {% if official_a and official_b and official_a.id == official_b.id %}
+        Select two different officials to trace a connection path.
+        {% else %}
+        No documented institutional, school, bench, or LGA cohort bridge currently links these two officials.
+        {% endif %}
+      </p>
+    </div>
+    {% endif %}
+  </section>
+{% endif %}
+{% endblock %}

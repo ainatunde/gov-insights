@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar %}
+
+{% block title %}774 Local Government Areas{% endblock %}
+
+{% block content %}
+<div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+  <div>
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">Third Tier of Government</span>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Nigeria's {{ total_lga_count|default(774) }} Local Government Areas</h1>
+    <p class="mt-1 text-sm text-slate-600">Browse by geopolitical zone and state to inspect LGA councils, elected vs. caretaker leadership, and natives in public office.</p>
+  </div>
+  <span class="inline-flex items-center self-start rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-emerald-800 shadow-xs">
+    {{ total_lga_count|default(774) }} LGAs Indexed
+  </span>
+</div>
+
+<!-- Zone -> State Selector -->
+<section class="mt-5 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs">
+  <div>
+    <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">1. Geopolitical Zone</p>
+    <div class="mt-2 flex flex-wrap gap-2">
+      <a href="/local-governments" class="rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors {{ 'border-emerald-600 bg-emerald-700 text-white' if not selected_zone else 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50' }}">
+        All Zones
+      </a>
+      {% for z in zones|default([]) %}
+      <a href="/local-governments?zone={{ z.slug }}" class="rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors {{ 'border-emerald-600 bg-emerald-700 text-white' if selected_zone == z.slug else 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50' }}">
+        {{ z.name }}
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="mt-4 pt-4 border-t border-slate-100">
+    <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">2. State / FCT</p>
+    <div class="mt-2 flex flex-wrap gap-1.5">
+      {% for st in states|default([]) %}
+      <a
+        href="/local-governments?{% if selected_zone %}zone={{ selected_zone }}&amp;{% endif %}state={{ st.slug }}"
+        class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors {{ 'border-emerald-600 bg-emerald-50 font-semibold text-emerald-900' if selected_state and selected_state.id == st.id else 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-slate-50' }}"
+      >
+        {{ st.name }}
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<!-- LGA Council Grid / Table -->
+<section class="mt-6">
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">
+      {% if selected_state %}
+        {{ selected_state.name }} Local Government Councils ({{ lgas|length }})
+      {% else %}
+        Local Government Councils ({{ lgas|length }})
+      {% endif %}
+    </h2>
+    {% if selected_state and selected_state.capital %}
+    <span class="text-xs text-slate-600">State Capital: <strong class="text-slate-900">{{ selected_state.capital }}</strong></span>
+    {% endif %}
+  </div>
+
+  {% if lgas %}
+  <div class="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
+    <div class="hidden md:block overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+        <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+          <tr>
+            <th class="px-4 py-3">LGA Council</th>
+            <th class="px-4 py-3">Current Chairman / Caretaker</th>
+            <th class="px-4 py-3">Mandate</th>
+            <th class="px-4 py-3 text-right">Natives Tracked</th>
+            <th class="px-4 py-3 text-right">Council Record</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for row in lgas %}
+            {% set reg = row.region %}
+            {% set inst = row.institution %}
+            <tr class="hover:bg-slate-50/70">
+              <td class="px-4 py-3.5 font-semibold text-slate-900">
+                {{ reg.name }}
+                {% if reg.code %}
+                <span class="ml-1.5 text-[11px] font-normal tabular-nums text-slate-400">{{ reg.code }}</span>
+                {% endif %}
+              </td>
+              <td class="px-4 py-3.5">
+                {% if row.current_leaders %}
+                  <div class="space-y-1.5">
+                    {% for ldr in row.current_leaders %}
+                      {% set person = ldr.official %}
+                      {% set pos = ldr.position %}
+                      <div class="flex items-center gap-2">
+                        {{ avatar(person, 'xs') }}
+                        <div>
+                          <a href="/officials/{{ person.slug }}" class="font-semibold text-slate-900 hover:text-emerald-700">{{ person.name }}</a>
+                          <p class="text-xs text-slate-500">{{ pos.title }}</p>
+                        </div>
+                      </div>
+                    {% endfor %}
+                  </div>
+                {% else %}
+                  <span class="text-xs text-slate-400">No corroborated chair recorded</span>
+                {% endif %}
+              </td>
+              <td class="px-4 py-3.5">
+                {% if row.current_leaders %}
+                  {% set mk = (row.current_leaders[0].position.mandate_kind or 'appointed') | lower %}
+                  {% if mk == 'elected' %}
+                  <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">Elected</span>
+                  {% elif mk == 'caretaker' %}
+                  <span class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">Caretaker</span>
+                  {% else %}
+                  <span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium capitalize text-slate-700">{{ mk }}</span>
+                  {% endif %}
+                {% else %}
+                  <span class="text-xs text-slate-400">—</span>
+                {% endif %}
+              </td>
+              <td class="px-4 py-3.5 text-right tabular-nums text-xs font-semibold text-slate-700">
+                {{ row.natives_count|default(0) }}
+              </td>
+              <td class="px-4 py-3.5 text-right">
+                {% if inst %}
+                <a href="/institutions/{{ inst.slug }}" class="text-xs font-semibold text-emerald-700 hover:text-emerald-800">View Council &rarr;</a>
+                {% else %}
+                <span class="text-xs text-slate-400">—</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Mobile Card View -->
+    <div class="md:hidden divide-y divide-slate-100">
+      {% for row in lgas %}
+        {% set reg = row.region %}
+        {% set inst = row.institution %}
+        <div class="p-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">{{ reg.name }}</h3>
+              <p class="text-[11px] text-slate-500 tabular-nums">{{ row.natives_count|default(0) }} native official{{ '' if row.natives_count == 1 else 's' }} tracked</p>
+            </div>
+            {% if row.current_leaders %}
+              {% set mk = (row.current_leaders[0].position.mandate_kind or 'appointed') | lower %}
+              <span class="rounded-full border px-2 py-0.5 text-[11px] font-semibold {{ 'border-emerald-200 bg-emerald-50 text-emerald-800' if mk == 'elected' else ('border-amber-200 bg-amber-50 text-amber-800' if mk == 'caretaker' else 'border-slate-200 bg-slate-100 text-slate-700') }}">{{ mk | title }}</span>
+            {% endif %}
+          </div>
+          {% if row.current_leaders %}
+            <div class="mt-2.5 space-y-1.5">
+              {% for ldr in row.current_leaders %}
+              <a href="/officials/{{ ldr.official.slug }}" class="flex items-center gap-2 rounded-lg bg-slate-50 p-2 text-xs">
+                {{ avatar(ldr.official, 'xs') }}
+                <div>
+                  <p class="font-semibold text-slate-900">{{ ldr.official.name }}</p>
+                  <p class="text-slate-600">{{ ldr.position.title }}</p>
+                </div>
+              </a>
+              {% endfor %}
+            </div>
+          {% endif %}
+          {% if inst %}
+          <div class="mt-2.5 text-right">
+            <a href="/institutions/{{ inst.slug }}" class="text-xs font-semibold text-emerald-700">Open Council Page &rarr;</a>
+          </div>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% else %}
+  <div class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
+    Select a state above to view its Local Government councils.
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

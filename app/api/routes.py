@@ -1,0 +1,189 @@
+"""JSON REST API under /api/v1."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
+from sqlmodel import Session, select
+
+from app.database import get_session
+from app.guardian.checks import run_all_checks
+from app.models import (
+    AdminRegion,
+    CuratedItem,
+    EducationRecord,
+    Institution,
+    OfficeMove,
+    Official,
+    Position,
+)
+from app.people.temporal import current_clause
+from app.relationships.graph import ego_network, find_paths
+
+router = APIRouter(prefix="/api/v1", tags=["api"])
+
+
+@router.get("/health")
+def api_health(session: Session = Depends(get_session)):
+    report = run_all_checks(session)
+    return {"status": "ok", "guardian": report}
+
+
+@router.get("/officials")
+def api_officials(
+    q: str = Query(default=""),
+    branch: str = Query(default=""),
+    state: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    stmt = select(Official).where(
+        Official.active == True,  # noqa: E712
+        Official.publication_status == "verified",
+    )
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(Official.name.ilike(like) | Official.summary.ilike(like))
+    if state.strip():
+        reg = session.exec(select(AdminRegion).where(AdminRegion.slug == state.strip())).first()
+        if reg:
+            stmt = stmt.where(Official.state_region_id == reg.id)
+
+    rows = list(session.exec(stmt.order_by(Official.name)))
+    if branch.strip():
+        branch_ids = {
+            p.official_id
+            for p in session.exec(select(Position).where(Position.branch == branch.strip(), current_clause()))
+        }
+        rows = [o for o in rows if o.id in branch_ids]
+
+    total = len(rows)
+    sliced = rows[offset : offset + limit]
+    return {"total": total, "items": [o.model_dump() for o in sliced]}
+
+
+@router.get("/officials/{slug}")
+def api_official_detail(slug: str, session: Session = Depends(get_session)):
+    official = session.exec(select(Official).where(Official.slug == slug)).first()
+    if not official:
+        raise HTTPException(status_code=404, detail="Official not found")
+
+    positions = list(session.exec(select(Position).where(Position.official_id == official.id)))
+    inst_ids = {p.institution_id for p in positions}
+    edus = list(session.exec(select(EducationRecord).where(EducationRecord.official_id == official.id)))
+    inst_ids.update(e.institution_id for e in edus)
+    insts = {i.id: i.model_dump() for i in session.exec(select(Institution).where(Institution.id.in_(list(inst_ids))))} if inst_ids else {}
+
+    return {
+        "official": official.model_dump(),
+        "current_positions": [
+            {**p.model_dump(), "institution": insts.get(p.institution_id)}
+            for p in positions
+            if p.ended_on is None and p.temporal_status == "current"
+        ],
+        "past_positions": [
+            {**p.model_dump(), "institution": insts.get(p.institution_id)}
+            for p in positions
+            if p.temporal_status in ("former", "historical") or p.ended_on is not None
+        ],
+        "education": [{**e.model_dump(), "institution": insts.get(e.institution_id)} for e in edus],
+    }
+
+
+@router.get("/officials/{slug}/relationships")
+def api_official_relationships(
+    slug: str,
+    relation: str = Query(default=""),
+    min_confidence: float = Query(default=0.0, ge=0.0, le=1.0),
+    session: Session = Depends(get_session),
+):
+    official = session.exec(select(Official).where(Official.slug == slug)).first()
+    if not official or official.id is None:
+        raise HTTPException(status_code=404, detail="Official not found")
+    return ego_network(session, official.id, relation_filter=relation or None, min_confidence=min_confidence)
+
+
+@router.get("/connections/path")
+def api_connection_path(
+    a: str = Query(..., description="Slug of first official"),
+    b: str = Query(..., description="Slug of second official"),
+    max_hops: int = Query(default=4, ge=1, le=6),
+    session: Session = Depends(get_session),
+):
+    off_a = session.exec(select(Official).where(Official.slug == a)).first()
+    off_b = session.exec(select(Official).where(Official.slug == b)).first()
+    if not off_a or not off_b or off_a.id is None or off_b.id is None:
+        raise HTTPException(status_code=404, detail="One or both officials not found")
+    paths = find_paths(session, off_a.id, off_b.id, max_hops=max_hops)
+    return {"from": off_a.slug, "to": off_b.slug, "paths": paths}
+
+
+@router.get("/institutions")
+def api_institutions(
+    kind: str = Query(default=""),
+    q: str = Query(default=""),
+    limit: int = Query(default=100, ge=1, le=500),
+    session: Session = Depends(get_session),
+):
+    stmt = select(Institution).where(Institution.active == True)  # noqa: E712
+    if kind.strip():
+        stmt = stmt.where(Institution.kind == kind.strip())
+    if q.strip():
+        stmt = stmt.where(Institution.name.ilike(f"%{q.strip()}%"))
+    items = list(session.exec(stmt.order_by(Institution.name).limit(limit)))
+    return {"items": [i.model_dump() for i in items]}
+
+
+@router.get("/regions")
+def api_regions(
+    kind: str = Query(default="state"),
+    parent_slug: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    stmt = select(AdminRegion).where(AdminRegion.kind == kind)
+    if parent_slug.strip():
+        parent = session.exec(select(AdminRegion).where(AdminRegion.slug == parent_slug.strip())).first()
+        if parent:
+            stmt = stmt.where(AdminRegion.parent_id == parent.id)
+    rows = list(session.exec(stmt.order_by(AdminRegion.name)))
+    return {"count": len(rows), "items": [r.model_dump() for r in rows]}
+
+
+@router.get("/moves")
+def api_moves(limit: int = Query(default=50, ge=1, le=200), session: Session = Depends(get_session)):
+    rows = list(
+        session.exec(
+            select(OfficeMove).where(OfficeMove.status == "approved").order_by(OfficeMove.id.desc()).limit(limit)
+        )
+    )
+    return {"items": [m.model_dump() for m in rows]}
+
+
+@router.get("/news")
+def api_news(limit: int = Query(default=50, ge=1, le=200), session: Session = Depends(get_session)):
+    rows = list(session.exec(select(CuratedItem).order_by(CuratedItem.id.desc()).limit(limit)))
+    return {"items": [i.model_dump() for i in rows]}
+
+
+@router.get("/search")
+def api_search(q: str = Query(..., min_length=1), session: Session = Depends(get_session)):
+    like = f"%{q.strip()}%"
+    officials = list(
+        session.exec(
+            select(Official)
+            .where(Official.publication_status == "verified", Official.name.ilike(like))
+            .limit(15)
+        )
+    )
+    institutions = list(session.exec(select(Institution).where(Institution.name.ilike(like)).limit(15)))
+    regions = list(session.exec(select(AdminRegion).where(AdminRegion.name.ilike(like)).limit(15)))
+    counts = {
+        "officials": session.exec(select(func.count(Official.id))).one(),
+        "institutions": session.exec(select(func.count(Institution.id))).one(),
+    }
+    return {
+        "officials": [o.model_dump() for o in officials],
+        "institutions": [i.model_dump() for i in institutions],
+        "regions": [r.model_dump() for r in regions],
+        "totals": counts,
+    }

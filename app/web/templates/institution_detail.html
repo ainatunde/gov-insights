@@ -1,0 +1,162 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar, temporal_badge %}
+
+{% block title %}{{ institution.name }}{% endblock %}
+
+{% block content %}
+<nav class="mb-4 flex items-center gap-2 text-xs text-slate-500" aria-label="Breadcrumb">
+  <a href="/" class="hover:text-emerald-700">Home</a>
+  <span>/</span>
+  <a href="/institutions" class="hover:text-emerald-700">Institutions</a>
+  <span>/</span>
+  <span class="font-medium text-slate-800 truncate">{{ institution.name }}</span>
+</nav>
+
+<!-- Institution Header -->
+<section class="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs">
+  <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+    <div>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold capitalize text-emerald-800">
+          {{ (institution.kind or 'institution') | replace('_', ' ') }}
+        </span>
+        {% if region %}
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+          {{ region.name }}
+        </span>
+        {% endif %}
+      </div>
+      <h1 class="mt-3 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">{{ institution.name }}</h1>
+      {% if institution.description %}
+      <p class="mt-2 max-w-3xl text-sm text-slate-600 leading-relaxed">{{ institution.description }}</p>
+      {% endif %}
+    </div>
+    <div class="flex flex-wrap items-center gap-2 text-xs shrink-0">
+      {% if institution.website %}
+      <a href="{{ institution.website }}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700 hover:border-emerald-300 hover:bg-white">
+        Official Site &nearr;
+      </a>
+      {% endif %}
+      {% if institution.wikidata_qid %}
+      <a href="https://www.wikidata.org/wiki/{{ institution.wikidata_qid }}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-medium text-slate-700 hover:border-emerald-300 hover:bg-white">
+        {{ institution.wikidata_qid }} &nearr;
+      </a>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Current & Past Officeholders -->
+  <div class="lg:col-span-8 space-y-6">
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-lg font-bold tracking-tight text-slate-900">Current Officeholders</h2>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ current_positions|length }} active
+        </span>
+      </div>
+
+      {% if current_positions %}
+      <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {% for row in current_positions %}
+          {% set pos = row.position %}
+          {% set person = row.official %}
+          <a href="/officials/{{ person.slug }}" class="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 hover:bg-white transition-colors">
+            {{ avatar(person, 'sm') }}
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-sm font-bold text-slate-900">{{ person.name }}</p>
+              <p class="text-xs font-medium text-emerald-800">{{ pos.title }}</p>
+              {% if pos.started_on %}
+              <p class="mt-1 text-[11px] tabular-nums text-slate-500">Since {{ pos.started_on }}</p>
+              {% endif %}
+            </div>
+          </a>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="mt-3 text-sm text-slate-600">No corroborated current officeholders recorded at this institution.</p>
+      {% endif %}
+    </section>
+
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Past &amp; Historical Officeholders</h2>
+      {% if past_positions %}
+      <ul class="mt-4 divide-y divide-slate-100">
+        {% for row in past_positions %}
+          {% set pos = row.position %}
+          {% set person = row.official %}
+          <li class="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              {{ avatar(person, 'xs') }}
+              <div class="min-w-0">
+                <a href="/officials/{{ person.slug }}" class="text-sm font-semibold text-slate-900 hover:text-emerald-700">{{ person.name }}</a>
+                <p class="text-xs text-slate-600">{{ pos.title }}</p>
+              </div>
+            </div>
+            <div class="text-right shrink-0">
+              {{ temporal_badge(pos.temporal_status) }}
+              {% if pos.started_on or pos.ended_on %}
+              <p class="mt-1 text-[11px] tabular-nums text-slate-500">{{ pos.started_on|default('?') }} – {{ pos.ended_on|default('?') }}</p>
+              {% endif %}
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-3 text-sm text-slate-600">No past officeholders recorded.</p>
+      {% endif %}
+    </section>
+
+    {% if alumni %}
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Alumni in Public Office ({{ alumni|length }})</h2>
+      <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {% for row in alumni %}
+          {% set edu = row.edu %}
+          {% set person = row.official %}
+          <a href="/officials/{{ person.slug }}" class="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50/50 p-3 hover:border-emerald-300 hover:bg-white">
+            {{ avatar(person, 'sm') }}
+            <div class="min-w-0">
+              <p class="truncate text-sm font-semibold text-slate-900">{{ person.name }}</p>
+              <p class="truncate text-xs text-slate-600">
+                {{ edu.degree|default('Alumnus') }}{% if edu.end_year %} · Class of {{ edu.end_year }}{% elif edu.start_year %} · {{ edu.start_year }}{% endif %}
+              </p>
+            </div>
+          </a>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+  </div>
+
+  <!-- Recent Moves -->
+  <aside class="lg:col-span-4 space-y-6">
+    <section class="bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
+      <h2 class="text-base font-bold tracking-tight text-slate-900">Recent Institutional Moves</h2>
+      {% if recent_moves %}
+      <ul class="mt-4 space-y-3">
+        {% for row in recent_moves %}
+          {% set mv = row.move %}
+          {% set person = row.official %}
+          <li class="rounded-lg border border-slate-200 bg-slate-50/50 p-3 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              {% if person %}
+              <a href="/officials/{{ person.slug }}" class="font-bold text-slate-900 hover:text-emerald-700">{{ person.name }}</a>
+              {% endif %}
+              <span class="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold capitalize text-emerald-800">{{ (mv.move_kind or 'move') | replace('_', ' ') }}</span>
+            </div>
+            <p class="mt-1 text-slate-700">{{ mv.to_title|default('Appointment update') }}</p>
+            {% if mv.effective_on %}
+            <p class="mt-1 text-[11px] tabular-nums text-slate-500">Effective {{ mv.effective_on }}</p>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-3 text-xs text-slate-500">No recent moves recorded for this institution.</p>
+      {% endif %}
+    </section>
+  </aside>
+</div>
+{% endblock %}

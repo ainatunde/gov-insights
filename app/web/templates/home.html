@@ -1,0 +1,249 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar, temporal_badge %}
+
+{% block title %}Nigeria Civic &amp; Judicial Intelligence{% endblock %}
+
+{% block content %}
+<!-- Hero Civic Search -->
+<section class="relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 lg:p-10 shadow-xs">
+  <div class="max-w-3xl">
+    <div class="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
+      <span class="h-2 w-2 rounded-full bg-emerald-600"></span>
+      Nigeria Public Office, Judiciary &amp; 774 LGA Registry
+    </div>
+    <h1 class="mt-4 text-2xl sm:text-4xl font-bold tracking-tight text-slate-900">
+      Track who holds office in Nigeria, what they have done, and how they are connected.
+    </h1>
+    <p class="mt-3 text-sm sm:text-base text-slate-600 leading-relaxed">
+      Every current office, court appointment, 774 LGA leadership record, school cohort, and institutional tie is backed by verifiable sources and temporal corroboration.
+    </p>
+
+    <form action="/officials" method="get" class="mt-6 flex flex-col sm:flex-row gap-2.5">
+      <label for="hero-search" class="sr-only">Search Nigerian officials, judges, governors, or LGA leaders</label>
+      <div class="relative flex-1">
+        <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-400">
+          <svg class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z" clip-rule="evenodd" />
+          </svg>
+        </span>
+        <input
+          id="hero-search"
+          name="q"
+          type="search"
+          value="{{ q|default('') }}"
+          placeholder="Search an official, minister, justice, governor, or hometown..."
+          class="w-full rounded-xl border border-slate-300 bg-slate-50 py-3 pl-11 pr-4 text-sm sm:text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        />
+      </div>
+      <button
+        type="submit"
+        class="inline-flex items-center justify-center rounded-xl bg-emerald-700 px-5 py-3 text-sm font-semibold text-white shadow-xs hover:bg-emerald-800 transition-colors"
+      >
+        Search Registry
+      </button>
+    </form>
+
+    <div class="mt-4 flex flex-wrap items-center gap-2 text-xs">
+      <span class="text-slate-500 font-medium">Explore:</span>
+      <a href="/officials?status_filter=current" class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 transition-colors">Current Officeholders</a>
+      <a href="/judiciary" class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 transition-colors">Supreme &amp; Appellate Bench</a>
+      <a href="/local-governments" class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 transition-colors">774 Local Governments</a>
+      <a href="/connections" class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 transition-colors">Connection Pathfinder</a>
+    </div>
+  </div>
+</section>
+
+<!-- KPI Strip -->
+<section class="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4" aria-label="Registry statistics">
+  <a href="/officials" class="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs hover:border-emerald-300 transition-colors">
+    <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Officials</p>
+    <p class="mt-1.5 text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-slate-900">{{ stats.officials_count|default(0) }}</p>
+    <p class="mt-1 text-xs text-slate-600">Across {{ stats.institutions_count|default(0) }} institutions</p>
+  </a>
+  <a href="/judiciary" class="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs hover:border-emerald-300 transition-colors">
+    <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Judiciary</p>
+    <p class="mt-1.5 text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-slate-900">{{ stats.courts_count|default(0) }}</p>
+    <p class="mt-1 text-xs text-slate-600">Courts &amp; judicial benches</p>
+  </a>
+  <a href="/local-governments" class="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs hover:border-emerald-300 transition-colors">
+    <p class="text-xs font-medium uppercase tracking-wider text-slate-500">774 LGAs</p>
+    <p class="mt-1.5 text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-emerald-700">{{ stats.lga_count|default(0) }}</p>
+    <p class="mt-1 text-xs text-slate-600">36 states + FCT councils</p>
+  </a>
+  <a href="/connections" class="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs hover:border-emerald-300 transition-colors">
+    <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Verified Links</p>
+    <p class="mt-1.5 text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-slate-900">{{ stats.relations_count|default(0) }}</p>
+    <p class="mt-1 text-xs text-slate-600">{{ stats.moves_count|default(0) }} moves · {{ stats.news_count|default(0) }} news</p>
+  </a>
+</section>
+
+<!-- Main Two-Column Editorial Grid -->
+<div class="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Left: Featured Officials + Recent Moves -->
+  <div class="lg:col-span-7 space-y-6">
+    <!-- Featured Officials -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Featured Officials</h2>
+          <p class="text-xs sm:text-sm text-slate-600">Key federal, state, and judicial officeholders with verified records.</p>
+        </div>
+        <a href="/officials" class="shrink-0 text-xs sm:text-sm font-semibold text-emerald-700 hover:text-emerald-800">View all &rarr;</a>
+      </div>
+
+      {% if featured_officials %}
+      <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {% for entry in featured_officials %}
+          {% set person = entry.official %}
+          <a href="/officials/{{ person.slug }}" class="group flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 hover:border-emerald-300 hover:bg-white transition-colors">
+            {{ avatar(person, 'md') }}
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <p class="truncate text-sm font-semibold text-slate-900 group-hover:text-emerald-800">{{ person.name }}</p>
+                {% if person.party_slug %}
+                <span class="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-800">{{ person.party_slug }}</span>
+                {% endif %}
+              </div>
+              {% if entry.current_positions %}
+                {% set first_pos = entry.current_positions[0] %}
+                {% set pos_obj = first_pos.position if first_pos.position is defined else first_pos %}
+                {% set inst_obj = first_pos.institution if first_pos.institution is defined else None %}
+                <p class="mt-1 line-clamp-2 text-xs text-slate-600">
+                  {{ pos_obj.title }}{% if inst_obj %} · <span class="font-medium text-slate-700">{{ inst_obj.name }}</span>{% endif %}
+                </p>
+              {% else %}
+                <p class="mt-1 line-clamp-2 text-xs text-slate-500">{{ person.summary|default('Public official profile') }}</p>
+              {% endif %}
+            </div>
+          </a>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">No featured officials available yet.</p>
+      {% endif %}
+    </section>
+
+    <!-- Recent Appointments / Moves -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Recent Appointments &amp; Moves</h2>
+          <p class="text-xs sm:text-sm text-slate-600">Swearing-ins, confirmations, bench transfers, and cabinet changes.</p>
+        </div>
+        <a href="/moves" class="shrink-0 text-xs sm:text-sm font-semibold text-emerald-700 hover:text-emerald-800">All moves &rarr;</a>
+      </div>
+
+      {% if recent_moves %}
+      <ul class="mt-4 divide-y divide-slate-100">
+        {% for row in recent_moves %}
+          {% set mv = row.move %}
+          {% set off = row.official %}
+          {% set inst = row.institution %}
+          <li class="py-3.5 first:pt-0 last:pb-0">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  {% if off %}
+                  <a href="/officials/{{ off.slug }}" class="text-sm font-semibold text-slate-900 hover:text-emerald-700">{{ off.name }}</a>
+                  {% endif %}
+                  <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium capitalize text-emerald-800">{{ (mv.move_kind or 'move') | replace('_', ' ') }}</span>
+                  {% if mv.status == 'pending' %}
+                  <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">Pending</span>
+                  {% endif %}
+                </div>
+                <p class="mt-1 text-xs sm:text-sm text-slate-700">
+                  {{ mv.to_title|default('Office update') }}
+                  {% if inst %}
+                    at <a href="/institutions/{{ inst.slug }}" class="font-medium text-emerald-700 hover:underline">{{ inst.name }}</a>
+                  {% endif %}
+                </p>
+                <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                  {% if mv.effective_on %}
+                  <span class="tabular-nums">Effective {{ mv.effective_on }}</span>
+                  {% endif %}
+                  <span>Source: {{ mv.source_name|default('Official record') }}</span>
+                  {% if mv.source_url %}
+                  <a href="{{ mv.source_url }}" target="_blank" rel="noopener noreferrer" class="text-emerald-700 hover:underline">Evidence &nearr;</a>
+                  {% endif %}
+                </div>
+              </div>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">No recent office moves logged yet.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <!-- Right: Latest Nigerian Governance News & GDELT -->
+  <div class="lg:col-span-5 space-y-6">
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Latest Governance News</h2>
+          <p class="text-xs sm:text-sm text-slate-600">Curated Nigerian reporting matched to tracked officials.</p>
+        </div>
+      </div>
+
+      {% if recent_news %}
+      <div class="mt-4 space-y-3.5">
+        {% for entry in recent_news %}
+          {% set item = entry.item if entry.item is defined else entry %}
+          {% set linked_officials = entry.officials if entry.officials is defined else (entry.linked_officials if entry.linked_officials is defined else []) %}
+          <article class="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 hover:bg-white transition-colors">
+            <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span class="font-semibold text-slate-700">{{ item.publisher_domain|default('Nigerian Press') }}</span>
+              {% if item.published_at %}
+              <time class="tabular-nums">{{ item.published_at.strftime('%d %b %Y') if item.published_at.strftime is defined else item.published_at }}</time>
+              {% endif %}
+            </div>
+            <h3 class="mt-1 text-sm font-semibold leading-snug text-slate-900">
+              <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer" class="hover:text-emerald-700">{{ item.title }}</a>
+            </h3>
+            {% if item.summary %}
+            <p class="mt-1 line-clamp-2 text-xs text-slate-600">{{ item.summary }}</p>
+            {% endif %}
+            <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+              {% set s_label = (item.sentiment_label|default('neutral')) | lower %}
+              <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase border {{ 'bg-emerald-50 text-emerald-800 border-emerald-200' if s_label == 'positive' else ('bg-rose-50 text-rose-800 border-rose-200' if s_label == 'negative' else 'bg-slate-100 text-slate-700 border-slate-200') }}">
+                {{ s_label }}
+              </span>
+              {% for person in linked_officials %}
+              <a href="/officials/{{ person.slug }}" class="rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50">{{ person.name }}</a>
+              {% endfor %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">No curated governance news items yet. Run the curation job from Admin to ingest feeds.</p>
+      {% endif %}
+    </section>
+
+    {% if recent_gdelt %}
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <h2 class="text-base font-bold tracking-tight text-slate-900">GDELT Global Governance Stream</h2>
+      <p class="text-xs text-slate-600">Recent international &amp; regional articles mentioning Nigerian governance.</p>
+      <ul class="mt-3 divide-y divide-slate-100">
+        {% for art in recent_gdelt %}
+        <li class="py-2.5 first:pt-0 last:pb-0">
+          <a href="{{ art.url }}" target="_blank" rel="noopener noreferrer" class="text-xs sm:text-sm font-medium text-slate-900 hover:text-emerald-700 line-clamp-2">{{ art.title or art.url }}</a>
+          <div class="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
+            <span>{{ art.domain|default('gdelt') }}</span>
+            <span>·</span>
+            <span class="tabular-nums">Tone {{ '%.1f'|format(art.tone|default(0.0)) }}</span>
+            {% if art.published_at %}
+            <span>·</span>
+            <span class="tabular-nums">{{ art.published_at.strftime('%d %b %Y') if art.published_at.strftime is defined else art.published_at }}</span>
+            {% endif %}
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

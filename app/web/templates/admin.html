@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar %}
+
+{% block title %}Admin &amp; Guardian Operations{% endblock %}
+
+{% block content %}
+<div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+  <div>
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">Editorial &amp; Integrity Console</span>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Admin &amp; Guardian Operations</h1>
+    <p class="mt-1 text-sm text-slate-600">Review office moves, process public corrections, monitor Guardian checks, and trigger curation or relationship jobs.</p>
+  </div>
+
+  <!-- Operational Job Triggers -->
+  <div class="flex flex-wrap items-center gap-2">
+    <form action="/admin/jobs/run-curation" method="post">
+      <button type="submit" class="rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Run Curation Job
+      </button>
+    </form>
+    <form action="/admin/jobs/reconcile-relations" method="post">
+      <button type="submit" class="rounded-lg border border-emerald-700 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 transition-colors">
+        Reconcile Relations
+      </button>
+    </form>
+  </div>
+</div>
+
+{% if action_message %}
+<div class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 shadow-xs" role="status">
+  {{ action_message }}
+</div>
+{% endif %}
+
+<!-- Guardian Integrity Report -->
+<section class="mt-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+  {% set overall = (guardian_report.overall|default('pass')) | lower %}
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Guardian Data Integrity Checks</h2>
+      <p class="text-xs text-slate-600">Automated verification of 774 LGAs, temporal purity, judicial retirement watch, and evidence coverage.</p>
+    </div>
+    <span class="rounded-full border px-3 py-1 text-xs font-bold uppercase {{ 'border-emerald-200 bg-emerald-50 text-emerald-800' if overall == 'pass' else ('border-amber-200 bg-amber-50 text-amber-800' if overall == 'warn' else 'border-rose-200 bg-rose-50 text-rose-800') }}">
+      Overall: {{ overall }}
+    </span>
+  </div>
+
+  <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+    {% for chk in guardian_report.checks|default([]) %}
+      {% set st = (chk.status|default('pass')) | lower %}
+      <div class="rounded-xl border p-3.5 {{ 'border-emerald-200 bg-emerald-50/40' if st == 'pass' else ('border-amber-200 bg-amber-50/50' if st == 'warn' else 'border-rose-200 bg-rose-50/50') }}">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-bold text-slate-900">{{ chk.id | replace('_', ' ') | title }}</span>
+          <span class="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase {{ 'bg-emerald-100 text-emerald-800' if st == 'pass' else ('bg-amber-100 text-amber-900' if st == 'warn' else 'bg-rose-100 text-rose-900') }}">{{ st }}</span>
+        </div>
+        <p class="mt-1.5 text-xs text-slate-700">{{ chk.detail }}</p>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+
+<!-- Pending Moves & Corrections -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Pending Office Moves -->
+  <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-base font-bold text-slate-900">Pending Office Moves</h2>
+      <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-800">{{ pending_moves|length }}</span>
+    </div>
+
+    {% if pending_moves %}
+    <div class="mt-4 space-y-3">
+      {% for row in pending_moves %}
+        {% set mv = row.move %}
+        {% set person = row.official %}
+        {% set inst = row.institution %}
+        <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              {% if person %}
+              <a href="/officials/{{ person.slug }}" class="text-sm font-bold text-slate-900 hover:text-emerald-700">{{ person.name }}</a>
+              {% endif %}
+              <p class="mt-0.5 text-xs font-medium text-slate-800">
+                {{ mv.to_title|default('Office update') }}
+                {% if inst %} at <span class="text-emerald-700">{{ inst.name }}</span>{% endif %}
+              </p>
+            </div>
+            <span class="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">{{ (mv.move_kind or 'move') | replace('_', ' ') }}</span>
+          </div>
+          {% if mv.source_excerpt %}
+          <p class="mt-2 text-xs italic text-slate-600">"{{ mv.source_excerpt }}"</p>
+          {% endif %}
+          <div class="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+            <span>Source: {{ mv.source_name }}</span>
+            {% if mv.source_url %}
+            <a href="{{ mv.source_url }}" target="_blank" rel="noopener noreferrer" class="text-emerald-700 hover:underline">Evidence &nearr;</a>
+            {% endif %}
+          </div>
+          <div class="mt-3 flex items-center gap-2">
+            <form action="/admin/moves/{{ mv.id }}/approve" method="post">
+              <button type="submit" class="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800">Approve</button>
+            </form>
+            <form action="/admin/moves/{{ mv.id }}/reject" method="post">
+              <button type="submit" class="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50">Reject</button>
+            </form>
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="mt-4 text-xs text-slate-500">No pending office moves awaiting review.</p>
+    {% endif %}
+  </section>
+
+  <!-- Pending Corrections -->
+  <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-base font-bold text-slate-900">Pending Corrections / Right-of-Reply</h2>
+      <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-800">{{ pending_corrections|length }}</span>
+    </div>
+
+    {% if pending_corrections %}
+    <div class="mt-4 space-y-3">
+      {% for row in pending_corrections %}
+        {% set corr = row.correction %}
+        {% set person = row.official %}
+        <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+          <div class="flex items-center justify-between gap-2">
+            {% if person %}
+            <a href="/officials/{{ person.slug }}" class="text-sm font-bold text-slate-900 hover:text-emerald-700">{{ person.name }}</a>
+            {% else %}
+            <span class="text-sm font-bold text-slate-900">General Record</span>
+            {% endif %}
+            {% if corr.submitter_name %}
+            <span class="text-[11px] text-slate-500">By {{ corr.submitter_name }}</span>
+            {% endif %}
+          </div>
+          <p class="mt-1 text-xs font-semibold text-slate-800">{{ corr.claim_summary }}</p>
+          <p class="mt-1 text-xs text-slate-600">{{ corr.correction_text }}</p>
+          {% if corr.evidence_url %}
+          <a href="{{ corr.evidence_url }}" target="_blank" rel="noopener noreferrer" class="mt-1.5 inline-block text-[11px] font-medium text-emerald-700 hover:underline">Submitted Evidence &nearr;</a>
+          {% endif %}
+          <div class="mt-3 flex items-center gap-2">
+            <form action="/admin/corrections/{{ corr.id }}/accept" method="post">
+              <button type="submit" class="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800">Accept</button>
+            </form>
+            <form action="/admin/corrections/{{ corr.id }}/reject" method="post">
+              <button type="submit" class="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50">Reject</button>
+            </form>
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="mt-4 text-xs text-slate-500">No pending public corrections.</p>
+    {% endif %}
+  </section>
+</div>
+
+<!-- Judicial Retirement Alerts + Sources + Operational Runs -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+    <h2 class="text-base font-bold text-slate-900">Source Registry Health</h2>
+    {% if sources %}
+    <div class="mt-3 overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-xs">
+        <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+          <tr>
+            <th class="px-3 py-2">Source</th>
+            <th class="px-3 py-2">Type</th>
+            <th class="px-3 py-2">Status</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for src in sources %}
+          <tr>
+            <td class="px-3 py-2 font-medium text-slate-900">{{ src.name }}</td>
+            <td class="px-3 py-2 uppercase text-slate-500">{{ src.source_type }}</td>
+            <td class="px-3 py-2">
+              {% if src.last_error %}
+              <span class="rounded bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] font-semibold text-rose-800" title="{{ src.last_error }}">Error</span>
+              {% elif src.active %}
+              <span class="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">Active</span>
+              {% else %}
+              <span class="rounded bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600">Paused</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="mt-3 text-xs text-slate-500">No sources registered.</p>
+    {% endif %}
+  </section>
+
+  <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+    <h2 class="text-base font-bold text-slate-900">Recent Operational Runs &amp; Retirement Watch</h2>
+    {% if retirement_alerts %}
+    <div class="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs">
+      <p class="font-semibold text-amber-950">{{ retirement_alerts|length }} Judicial Retirement Alert(s)</p>
+      <ul class="mt-1 space-y-1 text-amber-900">
+        {% for a in retirement_alerts[:4] %}
+        <li>{{ a.official_name }} — {{ a.institution_name }} (Age {{ a.age }} / {{ a.statutory_limit }})</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if recent_runs %}
+    <ul class="mt-3 divide-y divide-slate-100 text-xs">
+      {% for run in recent_runs %}
+      <li class="py-2.5 flex items-center justify-between gap-2">
+        <div>
+          <span class="font-semibold text-slate-900">{{ run.job_name }}</span>
+          {% if run.error %}
+          <p class="text-rose-700">{{ run.error }}</p>
+          {% endif %}
+        </div>
+        <div class="text-right shrink-0">
+          <span class="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase {{ 'bg-emerald-50 text-emerald-800 border border-emerald-200' if run.status == 'success' or run.status == 'completed' else ('bg-rose-50 text-rose-800 border border-rose-200' if run.status == 'failed' else 'bg-amber-50 text-amber-800 border border-amber-200') }}">
+            {{ run.status }}
+          </span>
+          {% if run.started_at %}
+          <p class="mt-0.5 text-[10px] tabular-nums text-slate-500">{{ run.started_at.strftime('%d %b %H:%M') if run.started_at.strftime is defined else run.started_at }}</p>
+          {% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="mt-3 text-xs text-slate-500">No operational runs logged yet.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

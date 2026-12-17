@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#FFFFFF" />
+  <title>{% block title %}{{ title|default('Nigeria Gov Insights') }}{% endblock %} · Nigeria Gov Insights</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            civic: {
+              emerald: '#008751',
+            },
+          },
+          boxShadow: {
+            xs: '0 1px 2px 0 rgb(15 23 42 / 0.04)',
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    .shadow-xs { box-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.04); }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 antialiased flex flex-col">
+  <!-- Top Civic Navigation -->
+  <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+      <div class="flex h-16 items-center justify-between gap-4">
+        <!-- Brand -->
+        <a href="/" class="flex items-center gap-2.5 shrink-0 group">
+          <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-xs group-hover:bg-emerald-800 transition-colors" aria-hidden="true">
+            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 21h18M4 18h16M6 18V9m4 9V9m4 9V9m4 9V9M3 9l9-5 9 5" />
+            </svg>
+          </span>
+          <div class="leading-tight">
+            <span class="block text-sm font-bold tracking-tight text-slate-900">Nigeria Gov Insights</span>
+            <span class="block text-[11px] font-medium text-emerald-700">Civic &amp; Judicial Intelligence</span>
+          </div>
+        </a>
+
+        <!-- Desktop Navigation -->
+        {% set nav = active_nav|default('') %}
+        <nav class="hidden lg:flex items-center gap-1" aria-label="Primary">
+          <a href="/" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'home' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Home</a>
+          <a href="/officials" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'officials' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Officials</a>
+          <a href="/judiciary" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'judiciary' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Judiciary</a>
+          <a href="/local-governments" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'lgas' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">774 LGAs</a>
+          <a href="/institutions" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'institutions' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Institutions</a>
+          <a href="/moves" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'moves' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Moves</a>
+          <a href="/connections" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'connections' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Connections</a>
+          <a href="/admin" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'admin' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Admin</a>
+        </nav>
+
+        <!-- Header Search -->
+        <form action="/officials" method="get" class="flex items-center gap-2 flex-1 max-w-xs sm:max-w-sm lg:max-w-[230px] justify-end">
+          <label for="header-official-search" class="sr-only">Search officials</label>
+          <div class="relative w-full">
+            <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400">
+              <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z" clip-rule="evenodd" />
+              </svg>
+            </span>
+            <input
+              id="header-official-search"
+              name="q"
+              type="search"
+              value="{{ q|default('') }}"
+              placeholder="Search officials..."
+              class="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            />
+          </div>
+        </form>
+      </div>
+
+      <!-- Tablet / Secondary Horizontal Links -->
+      <div class="flex lg:hidden items-center gap-1 overflow-x-auto pb-2.5 pt-0.5 text-xs font-medium border-t border-slate-100">
+        <a href="/institutions" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'institutions' else 'text-slate-600 hover:bg-slate-100' }}">Institutions</a>
+        <a href="/moves" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'moves' else 'text-slate-600 hover:bg-slate-100' }}">Moves &amp; Gazette</a>
+        <a href="/admin" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'admin' else 'text-slate-600 hover:bg-slate-100' }}">Admin</a>
+      </div>
+    </div>
+  </header>
+
+  {% if flash_message is defined and flash_message %}
+  <div class="mx-auto w-full max-w-7xl px-4 pt-4 sm:px-6 lg:px-8">
+    <div class="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 shadow-xs" role="status">
+      <div class="flex items-center gap-2.5">
+        <svg class="h-5 w-5 shrink-0 text-emerald-700" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clip-rule="evenodd" />
+        </svg>
+        <span>{{ flash_message }}</span>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 pb-24 sm:px-6 lg:px-8 lg:py-8 lg:pb-12">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="border-t border-slate-200 bg-white pb-20 lg:pb-0">
+    <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-600">
+      <div>
+        <span class="font-semibold text-slate-900">Nigeria Gov Insights</span>
+        <span class="mx-1.5 text-slate-300">·</span>
+        <span>Evidence-backed tracking of Nigerian public offices, courts, 774 LGAs &amp; institutional ties.</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-4">
+        <a href="/moves.xml" class="hover:text-emerald-700 font-medium">RSS Feed</a>
+        <a href="/connections" class="hover:text-emerald-700 font-medium">Pathfinder</a>
+        <a href="/admin" class="hover:text-emerald-700 font-medium">Editorial &amp; Guardian</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Mobile Sticky Bottom Navigation -->
+  <nav class="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)]" aria-label="Mobile navigation">
+    <div class="grid grid-cols-5 h-16">
+      <a href="/" class="flex flex-col items-center justify-center gap-1 text-[11px] font-medium {{ 'text-emerald-700' if nav == 'home' else 'text-slate-600' }}">
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5.5v-6h-5v6H4a1 1 0 01-1-1v-9.5z" />
+        </svg>
+        <span>Home</span>
+      </a>
+      <a href="/officials" class="flex flex-col items-center justify-center gap-1 text-[11px] font-medium {{ 'text-emerald-700' if nav == 'officials' else 'text-slate-600' }}">
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.5 20.118a7.5 7.5 0 0115 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.5-1.632z" />
+        </svg>
+        <span>Officials</span>
+      </a>
+      <a href="/judiciary" class="flex flex-col items-center justify-center gap-1 text-[11px] font-medium {{ 'text-emerald-700' if nav == 'judiciary' else 'text-slate-600' }}">
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v18m-7-9h14M5 12l2.5 5h-5L5 12zm14 0l2.5 5h-5L19 12zM8 21h8" />
+        </svg>
+        <span>Judiciary</span>
+      </a>
+      <a href="/local-governments" class="flex flex-col items-center justify-center gap-1 text-[11px] font-medium {{ 'text-emerald-700' if nav == 'lgas' else 'text-slate-600' }}">
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9 6.75V15m6-6v8.25m.503 3.498l4.875-2.437c.381-.19.622-.58.622-1.006V4.82c0-.836-.88-1.38-1.628-1.006l-3.869 1.934a1.125 1.125 0 01-1.006 0L9.503 3.252a1.125 1.125 0 00-1.006 0L3.622 5.689C3.24 5.88 3 6.27 3 6.695V19.18c0 .836.88 1.38 1.628 1.006l3.869-1.934a1.125 1.125 0 011.006 0l4.994 2.497c.317.158.69.158 1.006 0z" />
+        </svg>
+        <span>LGAs</span>
+      </a>
+      <a href="/connections" class="flex flex-col items-center justify-center gap-1 text-[11px] font-medium {{ 'text-emerald-700' if nav == 'connections' else 'text-slate-600' }}">
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 14.25v2.25m3-4.5v4.5m3-6.75v6.75m3-9v9M6 20.25h12A2.25 2.25 0 0020.25 18V6A2.25 2.25 0 0018 3.75H6A2.25 2.25 0 003.75 6v12A2.25 2.25 0 006 20.25z" />
+        </svg>
+        <span>Connect</span>
+      </a>
+    </div>
+  </nav>
+</body>
+</html>
