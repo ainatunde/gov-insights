@@ -391,7 +391,11 @@ class AlertSubscription(SQLModel, table=True):
     webhook_url: str | None = None
     official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
     institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
     keyword: str | None = Field(default=None, index=True)
+    unsubscribe_token: str | None = Field(default=None, index=True)
+    digest_mode: str = Field(default="instant")
+    last_dispatched_at: datetime | None = Field(default=None)
     active: bool = Field(default=True, index=True)
     created_at: datetime = Field(default_factory=utcnow)
 
@@ -403,6 +407,8 @@ class AlertEvent(SQLModel, table=True):
     body: str
     url: str | None = None
     status: str = Field(default="queued", index=True)
+    retry_count: int = Field(default=0)
+    next_retry_at: datetime | None = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=utcnow, index=True)
 
 

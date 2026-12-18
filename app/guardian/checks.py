@@ -9,9 +9,11 @@ Checks:
 6. `source_registry_health`: reports active sources and any recent fetch errors.
 7. `seat_coverage_snapshot`: summarizes canonical `OfficeSeat` verification vs unknown/awaiting occupancy.
 8. `enrichment_queue_health`: reports pending and failed `EnrichmentTask` queue items.
+9. `scheduled_reports_freshness`: verifies scheduled Pro report edition count and recency (<=8 days).
 """
 from __future__ import annotations
 
+from datetime import timezone
 from typing import Any
 
 from sqlmodel import Session, func, select
@@ -19,11 +21,13 @@ from sqlmodel import Session, func, select
 from app.models import (
     AdminRegion,
     EnrichmentTask,
+    GeneratedReport,
     OfficeSeat,
     Official,
     OfficialRelation,
     Position,
     Source,
+    utcnow,
 )
 from app.people.temporal import is_knowledge_graph, judicial_retirement_alerts
 
@@ -148,6 +152,47 @@ def run_all_checks(session: Session) -> dict[str, Any]:
             "detail": f"{pending_tasks} pending, {failed_tasks} failed enrichment task(s)",
         }
     )
+
+    # 9. Scheduled Pro reports freshness
+    report_count = session.exec(select(func.count(GeneratedReport.id))).one()
+    if report_count == 0:
+        checks.append(
+            {
+                "id": "scheduled_reports_freshness",
+                "status": "warn",
+                "detail": "0 scheduled Pro report editions generated yet",
+            }
+        )
+    else:
+        latest_created_at = session.exec(select(func.max(GeneratedReport.created_at))).one()
+        if latest_created_at is None:
+            checks.append(
+                {
+                    "id": "scheduled_reports_freshness",
+                    "status": "warn",
+                    "detail": f"{report_count} report(s); latest creation timestamp unavailable",
+                }
+            )
+        else:
+            if latest_created_at.tzinfo is None:
+                latest_created_at = latest_created_at.replace(tzinfo=timezone.utc)
+            age_days = max(0, (utcnow() - latest_created_at).days)
+            if age_days > 8:
+                checks.append(
+                    {
+                        "id": "scheduled_reports_freshness",
+                        "status": "warn",
+                        "detail": f"{report_count} report(s); latest edition is {age_days}d old (>8d)",
+                    }
+                )
+            else:
+                checks.append(
+                    {
+                        "id": "scheduled_reports_freshness",
+                        "status": "pass",
+                        "detail": f"{report_count} report edition(s); latest generated {age_days}d ago",
+                    }
+                )
 
     overall = "fail" if any(c["status"] == "fail" for c in checks) else (
         "warn" if any(c["status"] == "warn" for c in checks) else "pass"

@@ -1,47 +1,146 @@
-"""Background job scheduling (APScheduler) for periodic Nigerian news, GDELT, and reconciliation."""
+"""Background job scheduling (APScheduler) for periodic Nigerian news, GDELT, reconciliation, and Pro reports."""
 from __future__ import annotations
 
+import json
 import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlmodel import Session
 
+import app.database as app_db
 from app.curation.pipeline import run_all_curation
-from app.database import engine
 from app.models import OperationalRun, utcnow
+from app.web.sharedcache import bump_generation
 
 log = logging.getLogger("gov_insights.scheduler")
 _scheduler: BackgroundScheduler | None = None
 
 
 def _run_curation_job() -> None:
-    with Session(engine) as session:
+    """Execute one scheduled curation + enrichment cycle and invalidate shared cache on completion."""
+    with Session(app_db.engine) as session:
         run = OperationalRun(job_name="curation_cycle", status="running")
         session.add(run)
         session.commit()
         session.refresh(run)
         try:
-            summary = run_all_curation(session)
-            run.status = "success"
+            summary = run_all_curation(
+                session,
+                include_enrichment=True,
+                enrichment_batch_size=5,
+            )
+            run.status = str(summary.get("status", "ok"))
             run.finished_at = utcnow()
-            run.summary_json = str(summary)
+            run.summary_json = json.dumps(summary, default=str)
+            errors = summary.get("errors") or []
+            if errors:
+                run.error = "; ".join(str(e) for e in errors)[:400]
         except Exception as exc:
             log.exception("Scheduled curation cycle failed")
+            session.rollback()
             run.status = "failed"
             run.finished_at = utcnow()
             run.error = str(exc)[:400]
         session.add(run)
         session.commit()
+        if run.status in ("ok", "success", "partial_error"):
+            bump_generation()
 
 
-def start_scheduler() -> None:
+def _run_reports_cadence_job(cadence: str) -> None:
+    """Generate scheduled Gov Insights Pro reports for a cadence and record an OperationalRun."""
+    from app.reports.generator import generate_scheduled_reports
+
+    with Session(app_db.engine) as session:
+        run = OperationalRun(job_name=f"pro_reports_{cadence}", status="running")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        try:
+            summary = generate_scheduled_reports(session, cadence=cadence)
+            run.status = "success"
+            run.finished_at = utcnow()
+            run.summary_json = json.dumps(summary, default=str)
+        except Exception as exc:
+            log.exception("Scheduled Pro %s reports job failed", cadence)
+            session.rollback()
+            run.status = "failed"
+            run.finished_at = utcnow()
+            run.error = str(exc)[:400]
+        session.add(run)
+        session.commit()
+        if run.status == "success":
+            bump_generation()
+
+
+def _run_daily_reports_job() -> None:
+    _run_reports_cadence_job("daily")
+
+
+def _run_weekly_reports_job() -> None:
+    _run_reports_cadence_job("weekly")
+
+
+def _run_monthly_reports_job() -> None:
+    _run_reports_cadence_job("monthly")
+
+
+def get_scheduler() -> BackgroundScheduler | None:
+    """Return the active BackgroundScheduler instance if started."""
+    return _scheduler
+
+
+def start_scheduler() -> BackgroundScheduler:
+    """Initialize and start APScheduler with Nigeria/Africa/Lagos jobs and overlap guards."""
     global _scheduler
     if _scheduler is not None:
-        return
-    _scheduler = BackgroundScheduler(timezone="Africa/Lagos")
-    _scheduler.add_job(_run_curation_job, "interval", minutes=15, id="curation_cycle", replace_existing=True)
-    _scheduler.start()
-    log.info("APScheduler started (15m Nigerian curation cycle)")
+        return _scheduler
+    scheduler = BackgroundScheduler(timezone="Africa/Lagos")
+    scheduler.add_job(
+        _run_curation_job,
+        "interval",
+        minutes=15,
+        id="curation_cycle",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _run_daily_reports_job,
+        "cron",
+        hour=6,
+        minute=0,
+        id="pro_daily_reports",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _run_weekly_reports_job,
+        "cron",
+        day_of_week="mon",
+        hour=6,
+        minute=30,
+        id="pro_weekly_reports",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _run_monthly_reports_job,
+        "cron",
+        day=1,
+        hour=7,
+        minute=0,
+        id="pro_monthly_reports",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.start()
+    _scheduler = scheduler
+    log.info("APScheduler started (Africa/Lagos: 15m curation cycle + daily/weekly/monthly Pro reports)")
+    return _scheduler
 
 
 def stop_scheduler() -> None:

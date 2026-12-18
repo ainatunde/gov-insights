@@ -9,25 +9,25 @@ from email.utils import format_datetime
 from pathlib import Path
 from urllib.parse import quote_plus
 
-from fastapi import APIRouter, Depends, Form, Query, Request
+from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from app.alerts.service import subscribe_official
+from app.alerts.service import subscribe_official, unsubscribe_by_token
 from app.analytics.coverage import national_coverage_report
 from app.analytics.intelligence import ask_gov_insights, weekly_governance_changes
 from app.analytics.velocity import trending_officials
 from app.auth.entitlements import (
     PRO_COOKIE_NAME,
-    Feature,
     create_subscriber_key,
+    features_for,
     hash_subscriber_key,
-    require_entitlement,
     resolve_plan_tier,
 )
 from app.auth.service import ADMIN_COOKIE_NAME, require_admin, verify_admin_key
+from app.config import get_settings
 from app.corrections.service import review_correction, submit_correction
 from app.curation.bulk_import import import_officials_csv
 from app.curation.enrichment_queue import discover_enrichment_gaps, process_enrichment_queue
@@ -67,7 +67,12 @@ from app.people.succession import predecessors_and_successors, reconcile_seat_st
 from app.people.temporal import current_clause, judicial_retirement_alerts, reconcile as reconcile_temporal
 from app.relationships.graph import ego_network, find_paths, shared_connections
 from app.relationships.inference import reconcile_relationships, relation_key
-from app.reports.generator import REPORT_CATALOG, generate_report_pdf
+from app.reports.generator import (
+    REPORT_CATALOG,
+    generate_report_pdf,
+    generate_scheduled_reports,
+    required_feature_for_report,
+)
 from app.web.export import export_judiciary_csv, export_lgas_csv, export_officials_csv
 from app.web.ratelimit import rate_limit
 from app.web.sharedcache import bump_generation
@@ -838,7 +843,11 @@ def admin_login_page(request: Request):
 
 
 @router.post("/admin/login")
-def admin_login_post(request: Request, api_key: str = Form(default="")):
+def admin_login_post(
+    request: Request,
+    api_key: str = Form(default=""),
+    _: None = Depends(rate_limit("admin_login", max_requests=10, window_seconds=60)),
+):
     if not verify_admin_key(api_key.strip()):
         return templates.TemplateResponse(
             request,
@@ -852,6 +861,7 @@ def admin_login_post(request: Request, api_key: str = Form(default="")):
         value=api_key.strip(),
         httponly=True,
         samesite="lax",
+        secure=not get_settings().debug,
         path="/",
     )
     return resp
@@ -1193,6 +1203,21 @@ def admin_run_curation(_: None = Depends(require_admin), session: Session = Depe
     return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
 
 
+@router.post("/admin/jobs/generate-reports")
+def admin_generate_reports(
+    cadence: str = Form(default="weekly"),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        summary = generate_scheduled_reports(session, cadence=cadence)
+        bump_generation()
+        msg = f"Scheduled reports ({summary.get('cadence')}): generated {summary.get('generated', 0)}, reused {summary.get('reused', 0)}"
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Report generation failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
 @router.get("/admin/coverage", response_class=HTMLResponse)
 def admin_coverage_dashboard(
     request: Request,
@@ -1400,6 +1425,7 @@ def pro_signin_post(
         value=raw,
         httponly=True,
         samesite="lax",
+        secure=not get_settings().debug,
         path="/",
     )
     return resp
@@ -1439,14 +1465,22 @@ def pro_inquiry_post(
 @router.get("/pro/reports/{report_type}.pdf")
 def pro_download_report_pdf(
     report_type: str,
+    request: Request,
     period: str = Query(default=""),
     period_start: date | None = Query(default=None),
     period_end: date | None = Query(default=None),
-    _: object = Depends(require_entitlement(Feature.PRO_REPORTS_WEEKLY)),
+    x_subscriber_key: str | None = Header(default=None),
     session: Session = Depends(get_session),
 ):
     if report_type not in REPORT_CATALOG:
         return Response(status_code=404)
+    needed = required_feature_for_report(report_type)
+    tier, _ = resolve_plan_tier(request, session, x_subscriber_key=x_subscriber_key)
+    if needed not in features_for(tier):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=f"Gov Insights Pro subscription required for {needed.value}",
+        )
     pdf_bytes, _ = generate_report_pdf(
         session,
         report_type,
@@ -1459,4 +1493,23 @@ def pro_download_report_pdf(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="gov-insights-{report_type}.pdf"'},
+    )
+
+
+@router.get("/alerts/unsubscribe/{token}", response_class=HTMLResponse)
+def web_unsubscribe_alert(request: Request, token: str, session: Session = Depends(get_session)):
+    ok = unsubscribe_by_token(session, token)
+    return templates.TemplateResponse(
+        request,
+        "error.html",
+        {
+            "title": "Unsubscribed — Gov Insights" if ok else "Subscription Not Found — Gov Insights",
+            "status_code": 200 if ok else 404,
+            "message": (
+                "Your watchlist alert subscription has been deactivated."
+                if ok
+                else "The unsubscribe link is invalid or has already expired."
+            ),
+        },
+        status_code=200 if ok else 404,
     )

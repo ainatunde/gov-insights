@@ -3,15 +3,18 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import Response
+from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from app.alerts.service import subscribe_watchlist, unsubscribe_by_token
 from app.analytics.coverage import national_coverage_report
 from app.analytics.intelligence import ask_gov_insights, weekly_governance_changes
 from app.analytics.velocity import trending_officials
-from app.auth.entitlements import Feature, require_entitlement
+from app.auth.entitlements import Feature, features_for, require_entitlement, resolve_plan_tier
+from app.net.safe_url import UnsafeUrlError
 from app.database import get_session
 from app.guardian.checks import run_all_checks
 from app.models import (
@@ -31,7 +34,8 @@ from app.models import (
 from app.people.succession import seat_coverage_summary, seat_timeline, vacant_seats
 from app.people.temporal import current_clause
 from app.relationships.graph import ego_network, find_paths, shared_connections
-from app.reports.generator import REPORT_CATALOG, generate_report_pdf
+from app.reports.generator import REPORT_CATALOG, generate_report_pdf, required_feature_for_report
+from app.web.ratelimit import rate_limit
 
 router = APIRouter(prefix="/api/v1", tags=["api"])
 
@@ -376,17 +380,54 @@ def api_pro_reports(session: Session = Depends(get_session)):
     }
 
 
+@router.get("/pro/reports/archive")
+def api_pro_reports_archive(
+    report_type: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    _: object = Depends(require_entitlement(Feature.PRO_REPORTS_WEEKLY)),
+    session: Session = Depends(get_session),
+):
+    stmt = select(GeneratedReport)
+    if report_type.strip():
+        stmt = stmt.where(GeneratedReport.report_type == report_type.strip())
+    rows = list(session.exec(stmt.order_by(GeneratedReport.id.desc()).limit(limit)))
+    return {
+        "count": len(rows),
+        "editions": [
+            {
+                "id": r.id,
+                "report_type": r.report_type,
+                "title": r.title,
+                "period_label": r.period_label,
+                "period_start": r.period_start.isoformat() if r.period_start else None,
+                "period_end": r.period_end.isoformat() if r.period_end else None,
+                "bytes_size": r.bytes_size,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
 @router.get("/pro/reports/{report_type}.pdf")
 def api_pro_report_pdf(
     report_type: str,
+    request: Request,
     period: str = Query(default=""),
     period_start: date | None = Query(default=None),
     period_end: date | None = Query(default=None),
-    _: object = Depends(require_entitlement(Feature.PRO_REPORTS_WEEKLY)),
+    x_subscriber_key: str | None = Header(default=None),
     session: Session = Depends(get_session),
 ):
     if report_type not in REPORT_CATALOG:
         raise HTTPException(status_code=404, detail="Unknown report type")
+    needed = required_feature_for_report(report_type)
+    tier, _ = resolve_plan_tier(request, session, x_subscriber_key=x_subscriber_key)
+    if needed not in features_for(tier):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=f"Gov Insights Pro subscription required for {needed.value}",
+        )
     pdf_bytes, _ = generate_report_pdf(
         session,
         report_type,
@@ -400,3 +441,53 @@ def api_pro_report_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="gov-insights-{report_type}.pdf"'},
     )
+
+
+class WatchlistCreatePayload(BaseModel):
+    official_id: int | None = None
+    institution_id: int | None = None
+    region_id: int | None = None
+    keyword: str | None = None
+    email: str | None = None
+    webhook_url: str | None = None
+    digest_mode: str = "instant"
+
+
+@router.post("/watchlists", status_code=201)
+def api_create_watchlist(
+    payload: WatchlistCreatePayload,
+    _: None = Depends(rate_limit("api_watchlist", max_requests=20, window_seconds=60)),
+    session: Session = Depends(get_session),
+):
+    try:
+        sub = subscribe_watchlist(
+            session,
+            official_id=payload.official_id,
+            institution_id=payload.institution_id,
+            region_id=payload.region_id,
+            keyword=payload.keyword,
+            email=payload.email,
+            webhook_url=payload.webhook_url,
+            digest_mode=payload.digest_mode,
+        )
+    except (ValueError, UnsafeUrlError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "id": sub.id,
+        "official_id": sub.official_id,
+        "institution_id": sub.institution_id,
+        "region_id": sub.region_id,
+        "keyword": sub.keyword,
+        "digest_mode": sub.digest_mode,
+        "active": sub.active,
+        "unsubscribe_token": sub.unsubscribe_token,
+        "unsubscribe_url": f"/alerts/unsubscribe/{sub.unsubscribe_token}",
+    }
+
+
+@router.get("/alerts/unsubscribe/{token}")
+def api_unsubscribe_alert(token: str, session: Session = Depends(get_session)):
+    ok = unsubscribe_by_token(session, token)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Unsubscribe token not found")
+    return {"ok": True, "unsubscribed": True}

@@ -15,10 +15,12 @@ from sqlalchemy import desc, func
 from sqlmodel import Session, select
 
 from app.analytics.velocity import trending_officials
+from app.auth.entitlements import Feature
 from app.config import get_settings
 from app.guardian.checks import run_all_checks
 from app.models import (
     ActivityEvent,
+    AdminRegion,
     CuratedItem,
     CuratedItemOfficial,
     EducationRecord,
@@ -27,13 +29,14 @@ from app.models import (
     GkgArticleOfficial,
     Institution,
     OfficeMove,
+    OfficeSeat,
     Official,
     OfficialRelation,
     PartyMembership,
     Position,
     utcnow,
 )
-from app.people.succession import vacant_seats
+from app.people.succession import seat_coverage_summary, vacant_seats
 from app.people.temporal import current_clause, judicial_retirement_alerts
 
 REPORT_CATALOG: dict[str, dict[str, str]] = {
@@ -73,7 +76,59 @@ REPORT_CATALOG: dict[str, dict[str, str]] = {
             "(cross-carpeting) timelines."
         ),
     },
+    "daily-governance-brief": {
+        "title": "Nigeria Daily Governance Brief",
+        "cadence": "Daily",
+        "audience": "Embassies, Banks, Media, Corporate Affairs",
+        "summary": (
+            "Daily snapshot of confirmed federal/state moves, civic alerts, "
+            "judicial developments, and trending public officials."
+        ),
+    },
+    "state-lga-monitor": {
+        "title": "State & 774 LGA Governance Monitor",
+        "cadence": "Weekly",
+        "audience": "Development Agencies, NGOs, Researchers",
+        "summary": (
+            "State administration changes, 774 LGA chairmanships coverage, "
+            "caretaker status, and local seat vacancies."
+        ),
+    },
+    "regulatory-policy-monitor": {
+        "title": "Regulatory, Policy & Legislative Monitor",
+        "cadence": "Weekly",
+        "audience": "Banks, Telecoms, Energy, Law Firms",
+        "summary": (
+            "Regulatory agency leadership updates, policy directives, "
+            "legislative bills, and public sector probes."
+        ),
+    },
+    "government-leadership-directory": {
+        "title": "Nigeria Government Leadership Directory",
+        "cadence": "Monthly",
+        "audience": "Corporate Subscribers, Diplomatic Missions, Universities",
+        "summary": (
+            "Verified directory of incumbent federal, judicial, state, and legislative "
+            "officeholders with canonical seat citations."
+        ),
+    },
 }
+
+_CADENCE_FEATURES: dict[str, Feature] = {
+    "daily": Feature.PRO_REPORTS_DAILY,
+    "weekly": Feature.PRO_REPORTS_WEEKLY,
+    "monthly": Feature.PRO_REPORTS_MONTHLY,
+}
+
+
+def required_feature_for_report(report_type: str) -> Feature:
+    """Return the subscription Feature entitlement required to access `report_type`."""
+    if report_type not in REPORT_CATALOG:
+        raise ValueError(
+            f"Unsupported report_type {report_type!r}. Expected one of: {', '.join(REPORT_CATALOG)}"
+        )
+    cadence = REPORT_CATALOG[report_type]["cadence"].strip().lower()
+    return _CADENCE_FEATURES.get(cadence, Feature.PRO_REPORTS_WEEKLY)
 
 # Palette: Light-themed Nigerian civic palette
 _EMERALD = (0, 135, 81)       # #008751 Nigerian emerald
@@ -134,10 +189,27 @@ def _fmt_citation(
     return _pdf_safe(" | ".join(parts)) if parts else "Source: Public record"
 
 
+def _canonical_period_bounds(cadence: str, ref_now: datetime) -> tuple[date, date, str]:
+    """Compute canonical inclusive (period_start, period_end, period_label) for a cadence."""
+    normalized = cadence.strip().lower()
+    ref_date = ref_now.date()
+    if normalized == "daily":
+        return ref_date, ref_date, ref_now.strftime("%Y-%m-%d")
+    if normalized == "monthly":
+        month_start = ref_date.replace(day=1)
+        if month_start.month == 12:
+            next_month = date(month_start.year + 1, 1, 1)
+        else:
+            next_month = date(month_start.year, month_start.month + 1, 1)
+        month_end = next_month - timedelta(days=1)
+        return month_start, month_end, ref_now.strftime("%B %Y")
+    week_start = ref_date - timedelta(days=ref_date.weekday())
+    week_end = week_start + timedelta(days=6)
+    return week_start, week_end, f"Week of {week_start.isoformat()}"
+
+
 def _default_period_label(cadence: str, now: datetime) -> str:
-    if cadence.lower() == "monthly":
-        return now.strftime("%B %Y")
-    return f"Week of {now.strftime('%Y-%m-%d')}"
+    return _canonical_period_bounds(cadence, now)[2]
 
 
 def _atomic_write_bytes(target: Path, payload: bytes) -> None:
@@ -1277,12 +1349,873 @@ def _build_nass_party_monitor(
     }
 
 
+def _render_coverage_disclosure(
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None,
+    period_end: date | None,
+    notes: list[str],
+) -> None:
+    """Render a consistent methodology and coverage limitations block."""
+    window_desc = (
+        f"{period_start.isoformat()} to {period_end.isoformat()}"
+        if period_start and period_end
+        else (
+            f"from {period_start.isoformat()}"
+            if period_start
+            else (f"through {period_end.isoformat()}" if period_end else "all recorded dates")
+        )
+    )
+    _render_section_header(
+        pdf,
+        "Data Coverage & Methodology Disclosure",
+        f"Reporting window: {window_desc}. Only verified active official records are included.",
+    )
+    for note in notes:
+        pdf.ensure_space(8)
+        pdf.set_x(pdf.l_margin)
+        pdf.set_font("Helvetica", size=8.5)
+        pdf.set_text_color(*_SLATE_600)
+        pdf.multi_cell(pdf.epw, 4.2, _pdf_safe(f"* {note}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_y(pdf.get_y() + 2.5)
+
+
+def _render_activity_events(
+    pdf: _BriefPDF,
+    events: list[ActivityEvent],
+    officials: dict[int, Official],
+    institutions: dict[int, Institution],
+    *,
+    empty_message: str,
+) -> None:
+    if not events:
+        _render_empty(pdf, empty_message)
+        return
+    for ev in events:
+        off = officials.get(ev.official_id)
+        inst = institutions.get(ev.institution_id) if ev.institution_id else None
+        parts = [ev.kind.upper(), ev.status.upper(), _fmt_date(ev.event_date)]
+        if off:
+            parts.append(off.name)
+        if inst:
+            parts.append(inst.name)
+        _render_item_block(
+            pdf,
+            heading=ev.title,
+            meta="  |  ".join(parts),
+            body=ev.summary,
+            citation=_fmt_citation(ev.source_name, ev.source_url, ev.event_date),
+        )
+
+
+def _build_daily_governance_brief(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    move_clauses = _date_or_dt_clauses(
+        OfficeMove.effective_on, OfficeMove.created_at, period_start, period_end
+    )
+    confirmed_moves = list(
+        session.exec(
+            select(OfficeMove)
+            .join(Official, OfficeMove.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                OfficeMove.status == "approved",
+                *move_clauses,
+            )
+            .order_by(desc(OfficeMove.effective_on), desc(OfficeMove.created_at))
+            .limit(12)
+        )
+    )
+
+    curated_clauses = _dt_or_dt_clauses(
+        CuratedItem.published_at, CuratedItem.fetched_at, period_start, period_end
+    )
+    curated_count = session.exec(select(func.count(CuratedItem.id)).where(*curated_clauses)).one()
+    curated_items = list(
+        session.exec(
+            select(CuratedItem)
+            .where(*curated_clauses)
+            .order_by(desc(CuratedItem.published_at), desc(CuratedItem.fetched_at))
+            .limit(10)
+        )
+    )
+    gkg_count = session.exec(
+        select(func.count(GkgArticle.id)).where(
+            *_dt_or_dt_clauses(GkgArticle.published_at, GkgArticle.fetched_at, period_start, period_end)
+        )
+    ).one()
+
+    events = list(
+        session.exec(
+            select(ActivityEvent)
+            .join(Official, ActivityEvent.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                *_date_or_dt_clauses(
+                    ActivityEvent.event_date, ActivityEvent.created_at, period_start, period_end
+                ),
+            )
+            .order_by(desc(ActivityEvent.event_date), desc(ActivityEvent.created_at))
+            .limit(15)
+        )
+    )
+    judicial_events = [ev for ev in events if ev.kind in ("ruling", "tribunal")]
+    civic_events = [ev for ev in events if ev.kind not in ("ruling", "tribunal")]
+
+    trending = _period_trending_officials(
+        session, period_start=period_start, period_end=period_end, limit=8
+    )
+
+    off_ids = {m.official_id for m in confirmed_moves} | {e.official_id for e in events}
+    inst_ids = {m.to_institution_id for m in confirmed_moves if m.to_institution_id is not None} | {
+        e.institution_id for e in events if e.institution_id is not None
+    }
+    officials = _officials_map(session, off_ids)
+    institutions = _institutions_map(session, inst_ids)
+
+    _render_kpis(
+        pdf,
+        [
+            ("Confirmed Moves", len(confirmed_moves)),
+            ("Civic News Items", curated_count),
+            ("Judicial Events", len(judicial_events)),
+            ("Trending Officials", len(trending)),
+        ],
+    )
+
+    _render_section_header(
+        pdf,
+        "Confirmed Federal & State Office Moves",
+        "Approved appointments, confirmations, elections, removals, and transitions in the reporting window.",
+    )
+    _render_moves_list(
+        pdf,
+        confirmed_moves,
+        officials,
+        institutions,
+        empty_message="No confirmed federal or state office moves logged in this daily window.",
+    )
+
+    _render_section_header(
+        pdf,
+        "Judicial Developments (Rulings & Tribunals)",
+        "Court judgments, statutory tribunals, and judicial updates attributed to verified officials.",
+    )
+    _render_activity_events(
+        pdf,
+        judicial_events,
+        officials,
+        institutions,
+        empty_message="No judicial rulings or tribunal proceedings recorded in this window.",
+    )
+
+    _render_section_header(
+        pdf,
+        "Civic Alerts & Policy Headlines",
+        f"Curated news items ({curated_count}) and civic activity records ({len(civic_events)}) across Nigerian public institutions.",
+    )
+    if civic_events:
+        _render_activity_events(
+            pdf,
+            civic_events[:8],
+            officials,
+            institutions,
+            empty_message="",
+        )
+    if curated_items:
+        for item in curated_items[:8]:
+            _render_item_block(
+                pdf,
+                heading=item.title,
+                meta=(
+                    f"Category: {item.category.upper()}  |  "
+                    f"Sentiment: {item.sentiment_label.upper()} ({item.sentiment_score:+.2f})  |  "
+                    f"Date: {_fmt_date(item.published_at or item.fetched_at)}"
+                ),
+                body=item.summary,
+                citation=_fmt_citation(item.publisher_domain or "Curated Feed", item.url, item.published_at or item.fetched_at),
+            )
+    elif not civic_events:
+        _render_empty(pdf, "No curated civic alerts or policy headlines recorded in this window.")
+
+    _render_section_header(
+        pdf,
+        "Trending Public Officials",
+        f"Media mention velocity across {curated_count} curated items and {gkg_count} GDELT GKG records.",
+    )
+    if trending:
+        t_rows = []
+        for row in trending:
+            off_dict = row.get("official") or {}
+            t_rows.append(
+                [
+                    str(off_dict.get("name") or "-"),
+                    str(off_dict.get("party_slug") or "-").upper(),
+                    str(row.get("mentions_7d", 0)),
+                    f"{row.get('avg_sentiment', 0.0):+.2f} ({row.get('label', 'neutral')})",
+                ]
+            )
+        _render_table(pdf, ["Official", "Party", "Mentions", "Avg Tone"], t_rows, [0.42, 0.16, 0.14, 0.28])
+    else:
+        _render_empty(pdf, "No official media mentions recorded in the selected window.")
+
+    _render_coverage_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        notes=[
+            "Pending and unverified office moves are excluded from the Confirmed Federal & State Moves section.",
+            "Mention counts combine matched CuratedItem records and GDELT GKG records for verified active officials.",
+        ],
+    )
+
+    return {
+        "confirmed_moves": len(confirmed_moves),
+        "curated_items_count": curated_count,
+        "gkg_items_count": gkg_count,
+        "judicial_events_count": len(judicial_events),
+        "civic_events_count": len(civic_events),
+        "trending_count": len(trending),
+    }
+
+
+def _build_state_lga_monitor(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    state_regions_count = session.exec(
+        select(func.count(AdminRegion.id)).where(AdminRegion.kind == "state")
+    ).one()
+    lga_regions_count = session.exec(
+        select(func.count(AdminRegion.id)).where(AdminRegion.kind == "lga")
+    ).one()
+
+    coverage = seat_coverage_summary(session)
+    lga_cov = coverage["lga_chairmanships"]
+
+    subnational_insts = list(
+        session.exec(
+            select(Institution).where(
+                Institution.kind.in_(["state_government", "local_government"])
+            )
+        )
+    )
+    subnational_inst_ids = {i.id for i in subnational_insts if i.id is not None}
+
+    move_clauses = _date_or_dt_clauses(
+        OfficeMove.effective_on, OfficeMove.created_at, period_start, period_end
+    )
+    period_moves = list(
+        session.exec(
+            select(OfficeMove)
+            .join(Official, OfficeMove.official_id == Official.id)
+            .where(_verified_official_clause(), *move_clauses)
+            .order_by(desc(OfficeMove.effective_on), desc(OfficeMove.created_at))
+        )
+    )
+    subnational_moves = [
+        mv
+        for mv in period_moves
+        if mv.to_branch == "local_government"
+        or (mv.to_institution_id is not None and mv.to_institution_id in subnational_inst_ids)
+        or (
+            (mv.to_seat_slug or "").startswith("chairman-")
+            or (mv.to_seat_slug or "").startswith("governor-")
+            or (mv.to_seat_slug or "").startswith("deputy-governor-")
+        )
+    ][:15]
+
+    caretaker_positions = list(
+        session.exec(
+            select(Position)
+            .join(Official, Position.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                current_clause(),
+                sa.or_(
+                    Position.mandate_kind == "caretaker",
+                    sa.and_(Position.branch == "local_government", Position.is_acting == True),  # noqa: E712
+                ),
+            )
+            .order_by(desc(Position.started_on), Position.title)
+        )
+    )
+
+    all_vacancies = vacant_seats(session)
+    all_seats_by_slug = {s.slug: s for s in session.exec(select(OfficeSeat))}
+    local_vacancies = [
+        v
+        for v in all_vacancies
+        if (
+            str(v.get("seat_slug") or "").startswith(("chairman-", "governor-", "deputy-governor-"))
+            or (
+                v.get("institution") is not None
+                and v["institution"].kind in ("state_government", "local_government")
+            )
+            or (
+                str(v.get("seat_slug") or "") in all_seats_by_slug
+                and all_seats_by_slug[str(v.get("seat_slug") or "")].branch == "local_government"
+            )
+        )
+    ]
+
+    off_ids = {m.official_id for m in subnational_moves} | {p.official_id for p in caretaker_positions}
+    inst_ids = (
+        {m.to_institution_id for m in subnational_moves if m.to_institution_id is not None}
+        | {p.institution_id for p in caretaker_positions}
+    )
+    officials = _officials_map(session, off_ids)
+    institutions = _institutions_map(session, inst_ids)
+
+    _render_kpis(
+        pdf,
+        [
+            ("States / FCT", state_regions_count),
+            ("LGA Seats Tracked", f"{lga_cov['total']}/774"),
+            ("Caretaker / Interim", len(caretaker_positions)),
+            ("Sub-National Vacancies", len(local_vacancies)),
+        ],
+    )
+
+    _render_section_header(
+        pdf,
+        "774 LGA Chairmanships & Sub-National Coverage",
+        "Occupancy status across Nigeria's 774 Local Government Area chairmanships and all tracked canonical seats.",
+    )
+    cov_rows = [
+        [
+            "LGA Chairmanships (Target: 774)",
+            str(lga_cov["total"]),
+            str(lga_cov.get("occupied_verified", 0)),
+            str(lga_cov.get("occupied_acting", 0)),
+            str(lga_cov.get("confirmed_vacant", 0)),
+            str(lga_cov.get("incumbent_unknown", 0)),
+        ],
+        [
+            "All Canonical Seats",
+            str(coverage["total_seats"]),
+            str(coverage.get("occupied_verified", 0)),
+            str(coverage.get("occupied_acting", 0)),
+            str(coverage.get("confirmed_vacant", 0)),
+            str(coverage.get("incumbent_unknown", 0)),
+        ],
+    ]
+    _render_table(
+        pdf,
+        ["Scope", "Tracked", "Verified", "Acting", "Vacant", "Unknown"],
+        cov_rows,
+        [0.35, 0.13, 0.13, 0.13, 0.13, 0.13],
+    )
+
+    _render_section_header(
+        pdf,
+        "State & Local Government Administration Changes",
+        "Gubernatorial, state executive, and LGA council office moves recorded in the reporting window.",
+    )
+    _render_moves_list(
+        pdf,
+        subnational_moves,
+        officials,
+        institutions,
+        empty_message="No state or LGA administration moves recorded in this window.",
+    )
+
+    _render_section_header(
+        pdf,
+        "Caretaker Committees & Interim Local Leadership",
+        "Verified current positions held under caretaker mandates or acting local government designations.",
+    )
+    if caretaker_positions:
+        for pos in caretaker_positions[:15]:
+            off = officials.get(pos.official_id)
+            inst = institutions.get(pos.institution_id)
+            heading = f"{off.name if off else f'Official #{pos.official_id}'} - {pos.title}"
+            if inst:
+                heading += f" ({inst.name})"
+            meta = (
+                f"Mandate: {pos.mandate_kind.title()}  |  "
+                f"Acting: {'Yes' if pos.is_acting else 'No'}  |  Started: {_fmt_date(pos.started_on)}"
+            )
+            _render_item_block(
+                pdf,
+                heading=heading,
+                meta=meta,
+                citation=_fmt_citation(pos.source_name, pos.source_url, pos.started_on),
+                status_color=_AMBER_TEXT,
+            )
+    else:
+        _render_empty(pdf, "No active caretaker or interim LGA chairmanship records detected.")
+
+    _render_section_header(
+        pdf,
+        "Local & State Seat Vacancies",
+        "Sub-national canonical seats confirmed vacant or awaiting successor verification.",
+    )
+    if local_vacancies:
+        vac_rows = []
+        for v in local_vacancies[:15]:
+            inst = v.get("institution")
+            last_off = v.get("last_holder")
+            vac_rows.append(
+                [
+                    str(v.get("title") or v.get("seat_slug") or "-"),
+                    inst.name if inst else "-",
+                    last_off.name if last_off else "-",
+                    _fmt_date(v.get("vacated_on")),
+                ]
+            )
+        _render_table(
+            pdf,
+            ["Seat / Office", "State / Council", "Last Holder", "Vacated On"],
+            vac_rows,
+            [0.32, 0.30, 0.24, 0.14],
+        )
+    else:
+        _render_empty(pdf, "No confirmed local or state seat vacancies currently open.")
+
+    _render_coverage_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        notes=[
+            (
+                f"Administrative registry contains {state_regions_count} state/FCT region(s) "
+                f"and {lga_regions_count} LGA region(s); {lga_cov['total']} of 774 LGA chairmanship seats "
+                "are instantiated as canonical OfficeSeat records."
+            ),
+            (
+                f"{lga_cov.get('incumbent_unknown', 0)} tracked LGA chairmanship seat(s) currently have "
+                "incumbent_unknown status pending source-backed verification."
+            ),
+        ],
+    )
+
+    return {
+        "state_regions": state_regions_count,
+        "lga_regions": lga_regions_count,
+        "lga_seats_tracked": lga_cov["total"],
+        "lga_target": 774,
+        "lga_occupied_verified": lga_cov.get("occupied_verified", 0),
+        "state_lga_moves": len(subnational_moves),
+        "caretaker_roles": len(caretaker_positions),
+        "local_vacancies": len(local_vacancies),
+    }
+
+
+def _build_regulatory_policy_monitor(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    agency_insts = list(
+        session.exec(
+            select(Institution)
+            .where(Institution.kind == "agency", Institution.active == True)  # noqa: E712
+            .order_by(Institution.name)
+        )
+    )
+    agency_inst_ids = {i.id for i in agency_insts if i.id is not None}
+
+    agency_branch_clause = (
+        sa.or_(
+            Position.branch == "agency",
+            Position.institution_id.in_(list(agency_inst_ids)),
+        )
+        if agency_inst_ids
+        else (Position.branch == "agency")
+    )
+    agency_positions = list(
+        session.exec(
+            select(Position)
+            .join(Official, Position.official_id == Official.id)
+            .where(_verified_official_clause(), current_clause(), agency_branch_clause)
+            .order_by(Position.institution_id, Position.title)
+        )
+    )
+    agency_pos_ids = {
+        p.id
+        for p in session.exec(select(Position).where(agency_branch_clause))
+        if p.id is not None
+    }
+
+    period_moves = list(
+        session.exec(
+            select(OfficeMove)
+            .join(Official, OfficeMove.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                *_date_or_dt_clauses(
+                    OfficeMove.effective_on, OfficeMove.created_at, period_start, period_end
+                ),
+            )
+            .order_by(desc(OfficeMove.effective_on), desc(OfficeMove.created_at))
+        )
+    )
+    agency_moves = [
+        mv
+        for mv in period_moves
+        if mv.to_branch == "agency"
+        or (mv.to_institution_id is not None and mv.to_institution_id in agency_inst_ids)
+        or (mv.from_position_id is not None and mv.from_position_id in agency_pos_ids)
+    ][:15]
+
+    event_clauses = _date_or_dt_clauses(
+        ActivityEvent.event_date, ActivityEvent.created_at, period_start, period_end
+    )
+    policy_bill_events = list(
+        session.exec(
+            select(ActivityEvent)
+            .join(Official, ActivityEvent.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                ActivityEvent.kind.in_(["bill", "hearing", "declaration", "statement"]),
+                *event_clauses,
+            )
+            .order_by(desc(ActivityEvent.event_date), desc(ActivityEvent.created_at))
+            .limit(15)
+        )
+    )
+    probe_events = list(
+        session.exec(
+            select(ActivityEvent)
+            .join(Official, ActivityEvent.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                ActivityEvent.kind == "probe",
+                *event_clauses,
+            )
+            .order_by(desc(ActivityEvent.event_date), desc(ActivityEvent.created_at))
+            .limit(15)
+        )
+    )
+
+    off_ids = (
+        {m.official_id for m in agency_moves}
+        | {p.official_id for p in agency_positions}
+        | {e.official_id for e in policy_bill_events + probe_events}
+    )
+    inst_ids = (
+        agency_inst_ids
+        | {m.to_institution_id for m in agency_moves if m.to_institution_id is not None}
+        | {p.institution_id for p in agency_positions}
+        | {e.institution_id for e in policy_bill_events + probe_events if e.institution_id is not None}
+    )
+    officials = _officials_map(session, off_ids)
+    institutions = _institutions_map(session, inst_ids)
+
+    _render_kpis(
+        pdf,
+        [
+            ("Tracked Agencies", len(agency_insts)),
+            ("Agency Moves", len(agency_moves)),
+            ("Bills & Directives", len(policy_bill_events)),
+            ("Public Sector Probes", len(probe_events)),
+        ],
+    )
+
+    _render_section_header(
+        pdf,
+        "Regulatory Agency Leadership Updates",
+        "Confirmed and pending leadership transitions across federal regulators and statutory agencies.",
+    )
+    _render_moves_list(
+        pdf,
+        agency_moves,
+        officials,
+        institutions,
+        empty_message="No regulatory agency leadership moves recorded in this window.",
+    )
+
+    if agency_positions:
+        _render_section_header(
+            pdf,
+            "Current Verified Regulatory Agency Leadership",
+            "Active agency leadership positions on record with source attribution.",
+        )
+        pos_rows = []
+        for pos in agency_positions[:15]:
+            off = officials.get(pos.official_id)
+            inst = institutions.get(pos.institution_id)
+            pos_rows.append(
+                [
+                    off.name if off else f"Official #{pos.official_id}",
+                    pos.title,
+                    inst.name if inst else "-",
+                    _fmt_date(pos.started_on),
+                ]
+            )
+        _render_table(
+            pdf,
+            ["Official", "Title", "Agency", "Started"],
+            pos_rows,
+            [0.26, 0.28, 0.32, 0.14],
+        )
+
+    _render_section_header(
+        pdf,
+        "Policy Directives, Declarations & Legislative Bills",
+        "Structured legislative bills, committee hearings, and official policy statements in the window.",
+    )
+    _render_activity_events(
+        pdf,
+        policy_bill_events,
+        officials,
+        institutions,
+        empty_message="No legislative bills, hearings, or policy directives recorded in this window.",
+    )
+
+    _render_section_header(
+        pdf,
+        "Public Sector Probes & Oversight Investigations",
+        "Legislative, anti-corruption, and regulatory oversight inquiries logged in the reporting period.",
+    )
+    _render_activity_events(
+        pdf,
+        probe_events,
+        officials,
+        institutions,
+        empty_message="No public sector probes recorded in this window.",
+    )
+
+    _render_coverage_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        notes=[
+            f"Agency scope covers {len(agency_insts)} active institutions classified as regulatory/statutory agencies.",
+            "Only source-attributed ActivityEvent and OfficeMove records linked to verified officials are included.",
+        ],
+    )
+
+    return {
+        "tracked_agencies": len(agency_insts),
+        "agency_leadership_moves": len(agency_moves),
+        "current_agency_heads": len(agency_positions),
+        "policy_and_bill_events": len(policy_bill_events),
+        "probe_events": len(probe_events),
+    }
+
+
+def _build_government_leadership_directory(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    records = list(
+        session.exec(
+            select(Position, Official, Institution)
+            .join(Official, Position.official_id == Official.id)
+            .join(Institution, Position.institution_id == Institution.id)
+            .where(_verified_official_clause(), current_clause())
+            .order_by(Position.branch, Institution.name, Position.title, Official.name)
+        )
+    )
+
+    federal_rows: list[tuple[Position, Official, Institution]] = []
+    judicial_rows: list[tuple[Position, Official, Institution]] = []
+    state_local_rows: list[tuple[Position, Official, Institution]] = []
+    legislative_rows: list[tuple[Position, Official, Institution]] = []
+    other_rows: list[tuple[Position, Official, Institution]] = []
+
+    for pos, off, inst in records:
+        if pos.branch == "judicial" or inst.kind in ("judiciary", "tribunal"):
+            judicial_rows.append((pos, off, inst))
+        elif pos.branch == "legislative" or inst.kind in ("legislature", "committee"):
+            legislative_rows.append((pos, off, inst))
+        elif pos.branch == "local_government" or inst.kind in ("state_government", "local_government"):
+            state_local_rows.append((pos, off, inst))
+        elif pos.branch in ("executive", "agency", "military") or inst.kind in ("ministry", "agency"):
+            federal_rows.append((pos, off, inst))
+        else:
+            other_rows.append((pos, off, inst))
+
+    vacancies = vacant_seats(session)
+    coverage = seat_coverage_summary(session)
+    period_moves = list(
+        session.exec(
+            select(OfficeMove)
+            .join(Official, OfficeMove.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                *_date_or_dt_clauses(
+                    OfficeMove.effective_on, OfficeMove.created_at, period_start, period_end
+                ),
+            )
+            .order_by(desc(OfficeMove.effective_on), desc(OfficeMove.created_at))
+            .limit(10)
+        )
+    )
+
+    _render_kpis(
+        pdf,
+        [
+            ("Total Incumbents", len(records)),
+            ("Federal Exec/Agency", len(federal_rows)),
+            ("Judicial & Legislative", len(judicial_rows) + len(legislative_rows)),
+            ("State & LGA", len(state_local_rows)),
+        ],
+    )
+
+    def _render_directory_tier(
+        tier_title: str,
+        tier_subtitle: str,
+        entries: list[tuple[Position, Official, Institution]],
+        empty_msg: str,
+    ) -> None:
+        _render_section_header(pdf, tier_title, tier_subtitle)
+        if not entries:
+            _render_empty(pdf, empty_msg)
+            return
+        max_items = 25
+        for pos, off, inst in entries[:max_items]:
+            seat_part = f"Seat: {pos.seat_slug}" if pos.seat_slug else "Seat: Unmapped"
+            acting_part = "  |  ACTING" if pos.is_acting else ""
+            party_part = f"  |  Party: {off.party_slug.upper()}" if off.party_slug else ""
+            _render_item_block(
+                pdf,
+                heading=f"{off.name} - {pos.title} ({inst.name})",
+                meta=f"{seat_part}  |  Mandate: {pos.mandate_kind.title()}  |  Since: {_fmt_date(pos.started_on)}{acting_part}{party_part}",
+                citation=_fmt_citation(pos.source_name, pos.source_url, pos.started_on),
+                status_color=_AMBER_TEXT if pos.is_acting else _EMERALD,
+            )
+        if len(entries) > max_items:
+            _render_empty(
+                pdf,
+                f"Showing top {max_items} of {len(entries)} verified incumbents in this tier; see /seats for full directory.",
+            )
+
+    _render_directory_tier(
+        "Federal Executive & Regulatory Agencies",
+        "Current verified ministers, agency heads, and federal executive appointees with canonical seat citations.",
+        federal_rows,
+        "No verified current federal executive or agency incumbents recorded.",
+    )
+    _render_directory_tier(
+        "Judiciary Bench Directory",
+        "Current verified justices, judges, and tribunal chairs across tracked courts.",
+        judicial_rows,
+        "No verified current judicial officeholders recorded.",
+    )
+    _render_directory_tier(
+        "National Assembly & Legislative Directory",
+        "Current verified Senators, House members, presiding officers, and committee leaders.",
+        legislative_rows,
+        "No verified current legislative officeholders recorded.",
+    )
+    _render_directory_tier(
+        "State & Local Government Leadership",
+        "Current verified Governors, Deputy Governors, state executives, and LGA Chairmen.",
+        state_local_rows,
+        "No verified current state or local government officeholders recorded.",
+    )
+    if other_rows:
+        _render_directory_tier(
+            "Other Verified Public & Party Leadership",
+            "Additional verified current leadership positions on record.",
+            other_rows,
+            "",
+        )
+
+    _render_section_header(
+        pdf,
+        "Directory Updates During Period",
+        "Verified office moves effective within the edition's reporting window.",
+    )
+    if period_moves:
+        move_off_ids = {m.official_id for m in period_moves}
+        move_inst_ids = {m.to_institution_id for m in period_moves if m.to_institution_id is not None}
+        _render_moves_list(
+            pdf,
+            period_moves,
+            _officials_map(session, move_off_ids),
+            _institutions_map(session, move_inst_ids),
+            empty_message="",
+        )
+    else:
+        _render_empty(pdf, "No leadership changes recorded within this edition's reporting window.")
+
+    _render_coverage_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        notes=[
+            (
+                f"Canonical seat coverage: {coverage['total_seats']} tracked seat(s) "
+                f"({coverage.get('occupied_verified', 0)} verified occupied, "
+                f"{coverage.get('occupied_acting', 0)} acting, "
+                f"{len(vacancies)} open vacanc(ies), "
+                f"{coverage.get('incumbent_unknown', 0)} incumbent unknown)."
+            ),
+            "Only positions with temporal_status='current', ended_on IS NULL, and verified official status appear in the incumbent directory.",
+        ],
+    )
+
+    return {
+        "total_incumbents": len(records),
+        "federal_executive": len(federal_rows),
+        "judicial": len(judicial_rows),
+        "state_and_local": len(state_local_rows),
+        "legislative": len(legislative_rows),
+        "open_vacancies": len(vacancies),
+        "period_moves": len(period_moves),
+    }
+
+
 _BUILDERS = {
     "nigeria-government-brief": _build_nigeria_government_brief,
     "appointments-tracker": _build_appointments_tracker,
     "judiciary-report": _build_judiciary_report,
     "nass-party-monitor": _build_nass_party_monitor,
+    "daily-governance-brief": _build_daily_governance_brief,
+    "state-lga-monitor": _build_state_lga_monitor,
+    "regulatory-policy-monitor": _build_regulatory_policy_monitor,
+    "government-leadership-directory": _build_government_leadership_directory,
 }
+
+
+def _find_existing_report(
+    session: Session,
+    report_type: str,
+    *,
+    period_start: date | None,
+    period_end: date | None,
+    period_label: str,
+) -> GeneratedReport | None:
+    if period_start is not None and period_end is not None:
+        stmt = select(GeneratedReport).where(
+            GeneratedReport.report_type == report_type,
+            GeneratedReport.period_start == period_start,
+            GeneratedReport.period_end == period_end,
+        )
+    elif period_start is None and period_end is None:
+        stmt = select(GeneratedReport).where(
+            GeneratedReport.report_type == report_type,
+            GeneratedReport.period_label == period_label,
+        )
+    else:
+        stmt = select(GeneratedReport).where(
+            GeneratedReport.report_type == report_type,
+            GeneratedReport.period_start == period_start
+            if period_start is not None
+            else GeneratedReport.period_start.is_(None),
+            GeneratedReport.period_end == period_end
+            if period_end is not None
+            else GeneratedReport.period_end.is_(None),
+            GeneratedReport.period_label == period_label,
+        )
+    return session.exec(stmt.order_by(desc(GeneratedReport.id))).first()
 
 
 def generate_report_pdf(
@@ -1294,6 +2227,8 @@ def generate_report_pdf(
     period_end: date | None = None,
     persist: bool = True,
     force: bool = False,
+    force_regenerate: bool = False,
+    now: datetime | None = None,
 ) -> tuple[bytes, GeneratedReport | None]:
     """Generate a Gov Insights Pro intelligence brief PDF and optionally persist it."""
     if report_type not in REPORT_CATALOG:
@@ -1303,35 +2238,41 @@ def generate_report_pdf(
     if period_start is not None and period_end is not None and period_start > period_end:
         raise ValueError("period_start must not be after period_end")
 
-    if persist and not force and period_start is not None and period_end is not None:
-        existing = session.exec(
-            select(GeneratedReport)
-            .where(
-                GeneratedReport.report_type == report_type,
-                GeneratedReport.period_start == period_start,
-                GeneratedReport.period_end == period_end,
-            )
-            .order_by(desc(GeneratedReport.id))
-        ).first()
+    meta = REPORT_CATALOG[report_type]
+    ref_now = now or utcnow()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+
+    clean_label = (period_label or "").strip()
+    if period_start is None and period_end is None and not clean_label:
+        period_start, period_end, resolved_period = _canonical_period_bounds(
+            meta["cadence"], ref_now
+        )
+    elif clean_label:
+        resolved_period = clean_label
+    elif period_start is not None and period_end is not None:
+        resolved_period = f"{period_start.isoformat()} to {period_end.isoformat()}"
+    elif period_start is not None:
+        resolved_period = f"From {period_start.isoformat()}"
+    else:
+        assert period_end is not None
+        resolved_period = f"Through {period_end.isoformat()}"
+
+    effective_force = bool(force or force_regenerate)
+    if persist and not effective_force:
+        existing = _find_existing_report(
+            session,
+            report_type,
+            period_start=period_start,
+            period_end=period_end,
+            period_label=resolved_period,
+        )
         if existing is not None and existing.file_path:
             existing_path = Path(existing.file_path)
             if existing_path.is_file():
                 return existing_path.read_bytes(), existing
 
-    meta = REPORT_CATALOG[report_type]
-    now = utcnow()
-    if (period_label or "").strip():
-        resolved_period = (period_label or "").strip()
-    elif period_start is not None and period_end is not None:
-        resolved_period = f"{period_start.isoformat()} to {period_end.isoformat()}"
-    elif period_start is not None:
-        resolved_period = f"From {period_start.isoformat()}"
-    elif period_end is not None:
-        resolved_period = f"Through {period_end.isoformat()}"
-    else:
-        resolved_period = _default_period_label(meta["cadence"], now)
-
-    pdf = _BriefPDF(title=meta["title"], generated_at=now)
+    pdf = _BriefPDF(title=meta["title"], generated_at=ref_now)
     pdf.add_page()
     _render_banner(pdf, meta, resolved_period)
 
@@ -1340,16 +2281,21 @@ def generate_report_pdf(
     summary_payload["period_label"] = resolved_period
     summary_payload["period_start"] = period_start.isoformat() if period_start else None
     summary_payload["period_end"] = period_end.isoformat() if period_end else None
-    summary_payload["generated_at"] = now.isoformat()
+    summary_payload["generated_at"] = ref_now.isoformat()
 
     pdf_bytes = bytes(pdf.output())
 
     if not persist:
         return pdf_bytes, None
 
-    timestamp = f"{now.strftime('%Y%m%dT%H%M%S')}-{now.microsecond:06d}"
+    file_now = utcnow()
+    timestamp = f"{file_now.strftime('%Y%m%dT%H%M%S')}-{file_now.microsecond:06d}"
     reports_dir = Path(get_settings().evidence_vault_root) / "reports"
     target = reports_dir / f"{report_type}-{timestamp}.pdf"
+    suffix = 1
+    while target.exists():
+        target = reports_dir / f"{report_type}-{timestamp}-{suffix}.pdf"
+        suffix += 1
     _atomic_write_bytes(target, pdf_bytes)
 
     record = GeneratedReport(
@@ -1366,3 +2312,66 @@ def generate_report_pdf(
     session.commit()
     session.refresh(record)
     return pdf_bytes, record
+
+
+def generate_scheduled_reports(
+    session: Session,
+    *,
+    cadence: str,
+    now: datetime | None = None,
+    force_regenerate: bool = False,
+) -> dict[str, Any]:
+    """Generate or reuse immutable Pro report editions for all reports matching `cadence`."""
+    target_cadence = cadence.strip().lower()
+    if target_cadence not in ("daily", "weekly", "monthly"):
+        raise ValueError(
+            f"Unsupported cadence {cadence!r}. Expected 'daily', 'weekly', or 'monthly'."
+        )
+
+    ref_now = now or utcnow()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    p_start, p_end, p_label = _canonical_period_bounds(target_cadence, ref_now)
+
+    generated = 0
+    reused = 0
+    report_types: list[str] = []
+
+    for report_type, meta in REPORT_CATALOG.items():
+        if meta["cadence"].strip().lower() != target_cadence:
+            continue
+        before_count = session.exec(
+            select(func.count(GeneratedReport.id)).where(
+                GeneratedReport.report_type == report_type
+            )
+        ).one()
+        generate_report_pdf(
+            session,
+            report_type,
+            period_label=p_label,
+            period_start=p_start,
+            period_end=p_end,
+            persist=True,
+            force_regenerate=force_regenerate,
+            now=ref_now,
+        )
+        after_count = session.exec(
+            select(func.count(GeneratedReport.id)).where(
+                GeneratedReport.report_type == report_type
+            )
+        ).one()
+        if after_count > before_count:
+            generated += 1
+        else:
+            reused += 1
+        report_types.append(report_type)
+
+    return {
+        "cadence": target_cadence,
+        "period_label": p_label,
+        "period_start": p_start.isoformat(),
+        "period_end": p_end.isoformat(),
+        "generated": generated,
+        "reused": reused,
+        "report_types": report_types,
+    }
