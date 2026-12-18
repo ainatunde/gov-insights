@@ -8,6 +8,7 @@ from fastapi.responses import Response
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from app.analytics.coverage import national_coverage_report
 from app.analytics.velocity import trending_officials
 from app.auth.entitlements import Feature, require_entitlement
 from app.database import get_session
@@ -195,6 +196,11 @@ def api_connection_path(
 @router.get("/seats/coverage")
 def api_seat_coverage(session: Session = Depends(get_session)):
     return seat_coverage_summary(session)
+
+
+@router.get("/coverage")
+def api_national_coverage(session: Session = Depends(get_session)):
+    return national_coverage_report(session)
 
 
 @router.get("/seats/vacancies")

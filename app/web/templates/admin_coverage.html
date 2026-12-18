@@ -1,0 +1,353 @@
+{% extends "base.html" %}
+
+{% block title %}Coverage &amp; Enrichment Dashboard{% endblock %}
+
+{% block content %}
+{% set cov = report if report is defined and report else (coverage if coverage is defined and coverage else {}) %}
+{% set overall = cov.get('overall', {}) %}
+{% set by_branch = cov.get('by_branch', {}) %}
+{% set by_mandate = cov.get('by_mandate', {}) %}
+{% set by_state = cov.get('by_state', []) %}
+{% set completeness = cov.get('completeness', {}) %}
+{% set queue = cov.get('enrichment_queue', {}) %}
+{% set queue_by_kind = queue.get('by_kind', {}) %}
+{% set banner_msg = action_message if action_message is defined and action_message else (msg if msg is defined else '') %}
+
+{% set total_seats = overall.get('total_seats', 0) %}
+{% set verified_count = overall.get('occupied_verified', 0) %}
+{% set acting_count = overall.get('occupied_acting', 0) %}
+{% set verified_acting = verified_count + acting_count %}
+{% set unknown_awaiting = overall.get('incumbent_unknown', 0) + overall.get('awaiting_verification', 0) %}
+{% set missing_portraits = completeness.get('missing_portrait', 0) %}
+{% set missing_bios = completeness.get('missing_bio', 0) %}
+{% set pending_tasks = queue.get('pending', 0) %}
+{% set failed_tasks = queue.get('failed', 0) %}
+
+<!-- Top Header -->
+<div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+  <div>
+    <nav class="flex items-center gap-2 text-xs font-medium text-slate-500" aria-label="Breadcrumb">
+      <a href="/admin" class="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 hover:underline">
+        &larr; Back to Admin &amp; Guardian
+      </a>
+      <span class="text-slate-300">/</span>
+      <span class="text-slate-700">Coverage &amp; Enrichment</span>
+    </nav>
+    <div class="mt-2 flex flex-wrap items-center gap-2.5">
+      <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+        National Coverage Ledger
+      </span>
+      <span class="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+        {{ overall.get('verified_coverage_pct', 0.0) }}% Verified
+      </span>
+    </div>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Coverage &amp; Enrichment Dashboard</h1>
+    <p class="mt-1 text-sm text-slate-600">
+      Track canonical seat occupancy across branches, mandates, and all 36 states + FCT, monitor profile completeness, and run enrichment or INEC imports.
+    </p>
+  </div>
+
+  <div class="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+    <a href="/admin" class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors">
+      Admin Console
+    </a>
+    <form action="/admin/jobs/run-enrichment" method="post">
+      <button type="submit" class="rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors shadow-xs">
+        Run Enrichment Batch
+      </button>
+    </form>
+  </div>
+</div>
+
+{% if banner_msg %}
+<div class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 shadow-xs" role="status">
+  {{ banner_msg }}
+</div>
+{% endif %}
+
+<!-- KPI Strip -->
+<section class="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4" aria-label="Coverage KPIs">
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">Total Canonical Seats</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ total_seats }}</p>
+    <p class="mt-1 text-xs text-slate-600">
+      {{ overall.get('confirmed_vacant', 0) }} vacant &middot; {{ overall.get('disputed', 0) }} disputed
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-emerald-200 bg-white p-5 shadow-xs">
+    <p class="text-xs font-semibold uppercase tracking-wider text-emerald-800">Verified / Acting Occupied</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ verified_acting }}</p>
+    <p class="mt-1 text-xs text-slate-600">
+      {{ verified_count }} verified &middot; {{ acting_count }} acting ({{ overall.get('verified_coverage_pct', 0.0) }}%)
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">Unknown / Awaiting Verification</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ unknown_awaiting }}</p>
+    <p class="mt-1 text-xs text-slate-600">
+      {{ overall.get('incumbent_unknown', 0) }} unknown &middot; {{ overall.get('awaiting_verification', 0) }} awaiting
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-amber-200 bg-white p-5 shadow-xs">
+    <p class="text-xs font-semibold uppercase tracking-wider text-amber-800">Missing Portraits &amp; Bios</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ missing_portraits }} / {{ missing_bios }}</p>
+    <p class="mt-1 text-xs text-slate-600">
+      Of {{ completeness.get('total_verified_officials', 0) }} verified officials &middot; {{ completeness.get('missing_wikidata_qid', 0) }} missing QID
+    </p>
+  </div>
+
+  <div class="rounded-xl border {{ 'border-rose-200' if failed_tasks > 0 else 'border-slate-200' }} bg-white p-5 shadow-xs">
+    <p class="text-xs font-semibold uppercase tracking-wider {{ 'text-rose-800' if failed_tasks > 0 else 'text-slate-500' }}">Pending / Failed Enrichment Tasks</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ pending_tasks }} / {{ failed_tasks }}</p>
+    <p class="mt-1 text-xs text-slate-600">
+      {{ queue.get('completed', 0) }} completed &middot; {{ queue.get('in_progress', 0) }} running &middot; {{ queue.get('skipped', 0) }} skipped
+    </p>
+  </div>
+</section>
+
+<!-- Data Completeness & Enrichment Queue Breakdown -->
+<section class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <div class="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
+    <h2 class="text-base font-bold text-slate-900">Record Completeness &amp; Freshness</h2>
+    <p class="mt-0.5 text-xs text-slate-600">Verified official metadata gaps and tenure confirmation age.</p>
+    <dl class="mt-4 divide-y divide-slate-100 text-xs">
+      <div class="flex items-center justify-between py-2.5">
+        <dt class="text-slate-600">Verified Officials</dt>
+        <dd class="font-bold tabular-nums text-slate-900">{{ completeness.get('total_verified_officials', 0) }}</dd>
+      </div>
+      <div class="flex items-center justify-between py-2.5">
+        <dt class="text-slate-600">Missing Cached Portrait</dt>
+        <dd class="font-bold tabular-nums text-amber-800">{{ completeness.get('missing_portrait', 0) }}</dd>
+      </div>
+      <div class="flex items-center justify-between py-2.5">
+        <dt class="text-slate-600">Missing Bio Summary</dt>
+        <dd class="font-bold tabular-nums text-amber-800">{{ completeness.get('missing_bio', 0) }}</dd>
+      </div>
+      <div class="flex items-center justify-between py-2.5">
+        <dt class="text-slate-600">Missing Wikidata QID</dt>
+        <dd class="font-bold tabular-nums text-slate-900">{{ completeness.get('missing_wikidata_qid', 0) }}</dd>
+      </div>
+      <div class="flex items-center justify-between py-2.5">
+        <dt class="text-slate-600">Positions Missing Source URL</dt>
+        <dd class="font-bold tabular-nums text-amber-800">{{ completeness.get('missing_source_url_positions', 0) }}</dd>
+      </div>
+      <div class="flex items-center justify-between py-2.5">
+        <dt class="text-slate-600">Stale Current Positions (&gt; 90 days)</dt>
+        <dd class="font-bold tabular-nums {{ 'text-rose-700' if completeness.get('stale_positions_90d', 0) > 0 else 'text-emerald-700' }}">
+          {{ completeness.get('stale_positions_90d', 0) }}
+        </dd>
+      </div>
+    </dl>
+  </div>
+
+  <div class="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
+    <h2 class="text-base font-bold text-slate-900">Enrichment Queue by Task Kind</h2>
+    <p class="mt-0.5 text-xs text-slate-600">Autonomous enrichment backlog across biography, portrait, Wikidata, and source checks.</p>
+    <div class="mt-4 overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-xs">
+        <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+          <tr>
+            <th class="px-3 py-2">Task Kind</th>
+            <th class="px-3 py-2 text-right">Total</th>
+            <th class="px-3 py-2 text-right">Pending</th>
+            <th class="px-3 py-2 text-right">Running</th>
+            <th class="px-3 py-2 text-right">Completed</th>
+            <th class="px-3 py-2 text-right">Failed</th>
+            <th class="px-3 py-2 text-right">Skipped</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for kind, stats in queue_by_kind.items() %}
+          <tr class="hover:bg-slate-50">
+            <td class="px-3 py-2 font-medium text-slate-900">{{ kind | replace('_', ' ') | title }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-slate-700">{{ stats.get('total', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-amber-800">{{ stats.get('pending', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-slate-700">{{ stats.get('in_progress', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-emerald-700 font-semibold">{{ stats.get('completed', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums {{ 'text-rose-700 font-bold' if stats.get('failed', 0) > 0 else 'text-slate-500' }}">{{ stats.get('failed', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-slate-500">{{ stats.get('skipped', 0) }}</td>
+          </tr>
+          {% else %}
+          <tr>
+            <td colspan="7" class="px-3 py-4 text-center text-slate-500">No enrichment tasks recorded yet.</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- Branch & Mandate Coverage Breakdown -->
+<section class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <div class="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
+    <h2 class="text-base font-bold text-slate-900">Coverage by Branch</h2>
+    <p class="mt-0.5 text-xs text-slate-600">Canonical seats grouped by constitutional branch and occupancy status.</p>
+    {% if by_branch %}
+    <div class="mt-4 overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-xs">
+        <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+          <tr>
+            <th class="px-3 py-2">Branch</th>
+            <th class="px-3 py-2 text-right">Total</th>
+            <th class="px-3 py-2 text-right">Verified</th>
+            <th class="px-3 py-2 text-right">Acting</th>
+            <th class="px-3 py-2 text-right">Vacant</th>
+            <th class="px-3 py-2 text-right">Unknown</th>
+            <th class="px-3 py-2 text-right">Awaiting</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for branch_name, b in by_branch.items() %}
+          <tr class="hover:bg-slate-50">
+            <td class="px-3 py-2 font-semibold capitalize text-slate-900">{{ branch_name | replace('_', ' ') }}</td>
+            <td class="px-3 py-2 text-right tabular-nums font-medium text-slate-900">{{ b.get('total', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums font-semibold text-emerald-700">{{ b.get('occupied_verified', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-emerald-700">{{ b.get('occupied_acting', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-amber-800">{{ b.get('confirmed_vacant', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-slate-600">{{ b.get('incumbent_unknown', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-slate-600">{{ b.get('awaiting_verification', 0) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="mt-4 text-xs text-slate-500">No branch seat data available.</p>
+    {% endif %}
+  </div>
+
+  <div class="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
+    <h2 class="text-base font-bold text-slate-900">Coverage by Mandate Kind</h2>
+    <p class="mt-0.5 text-xs text-slate-600">Elected vs appointed, caretaker, and career seats.</p>
+    {% if by_mandate %}
+    <div class="mt-4 overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-xs">
+        <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+          <tr>
+            <th class="px-3 py-2">Mandate</th>
+            <th class="px-3 py-2 text-right">Total</th>
+            <th class="px-3 py-2 text-right">Verified / Acting</th>
+            <th class="px-3 py-2 text-right">Unknown</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for mandate_name, m in by_mandate.items() %}
+          <tr class="hover:bg-slate-50">
+            <td class="px-3 py-2 font-semibold capitalize text-slate-900">{{ mandate_name | replace('_', ' ') }}</td>
+            <td class="px-3 py-2 text-right tabular-nums font-medium text-slate-900">{{ m.get('total', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums font-semibold text-emerald-700">{{ m.get('verified', 0) }}</td>
+            <td class="px-3 py-2 text-right tabular-nums text-slate-600">{{ m.get('unknown', 0) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="mt-4 text-xs text-slate-500">No mandate seat data available.</p>
+    {% endif %}
+  </div>
+</section>
+
+<!-- INEC CSV Importer -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+    <div>
+      <h2 class="text-base font-bold text-slate-900">INEC Official List CSV Importer</h2>
+      <p class="mt-0.5 text-xs text-slate-600">
+        Paste INEC-formatted CSV rows (e.g., governors, legislators, or LGA chairmen) to bulk-reconcile officials and canonical seats with source attribution.
+      </p>
+    </div>
+    <span class="self-start rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+      POST /admin/import/inec
+    </span>
+  </div>
+
+  <form action="/admin/import/inec" method="post" class="mt-4 space-y-4">
+    <div>
+      <label for="inec-source-url" class="block text-xs font-semibold text-slate-700">Official Source URL</label>
+      <input
+        id="inec-source-url"
+        name="source_url"
+        type="url"
+        required
+        placeholder="https://inecnigeria.org/..."
+        class="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      />
+    </div>
+    <div>
+      <label for="inec-csv-text" class="block text-xs font-semibold text-slate-700">INEC CSV Content</label>
+      <textarea
+        id="inec-csv-text"
+        name="csv_text"
+        rows="6"
+        required
+        placeholder="name,title,state,lga,party,seat_slug&#10;Babajide Sanwo-Olu,Governor of Lagos State,Lagos,,APC,governor-lagos"
+        class="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      ></textarea>
+    </div>
+    <div class="flex items-center justify-end">
+      <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors shadow-xs">
+        Import INEC CSV
+      </button>
+    </div>
+  </form>
+</section>
+
+<!-- State-by-State Coverage Breakdown -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">State-by-State Coverage Breakdown</h2>
+      <p class="mt-0.5 text-xs text-slate-600">
+        Rolls up state executive seats and constituent LGA chairmanships across all {{ by_state|length }} seeded states &amp; FCT.
+      </p>
+    </div>
+  </div>
+
+  {% if by_state %}
+  <div class="mt-4 overflow-x-auto">
+    <table class="min-w-full divide-y divide-slate-200 text-xs">
+      <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+        <tr>
+          <th class="px-3 py-2.5">State</th>
+          <th class="px-3 py-2.5 text-right">Total Seats</th>
+          <th class="px-3 py-2.5 text-right">Verified</th>
+          <th class="px-3 py-2.5 text-right">Acting</th>
+          <th class="px-3 py-2.5 text-right">Vacant</th>
+          <th class="px-3 py-2.5 text-right">Unknown / Unverified</th>
+          <th class="px-3 py-2.5 text-right">Coverage %</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        {% for st in by_state %}
+        <tr class="hover:bg-slate-50">
+          <td class="px-3 py-2 font-semibold text-slate-900">
+            <a href="/local-governments?state={{ st.state_slug }}" class="hover:text-emerald-700 hover:underline">{{ st.state_name }}</a>
+          </td>
+          <td class="px-3 py-2 text-right tabular-nums text-slate-800">{{ st.total_seats }}</td>
+          <td class="px-3 py-2 text-right tabular-nums font-semibold text-emerald-700">{{ st.occupied_verified }}</td>
+          <td class="px-3 py-2 text-right tabular-nums text-emerald-700">{{ st.occupied_acting }}</td>
+          <td class="px-3 py-2 text-right tabular-nums text-amber-800">{{ st.confirmed_vacant }}</td>
+          <td class="px-3 py-2 text-right tabular-nums text-slate-600">{{ st.unknown_or_unverified }}</td>
+          <td class="px-3 py-2 text-right tabular-nums">
+            <div class="inline-flex items-center justify-end gap-2">
+              <div class="hidden sm:block w-16 h-1.5 rounded-full bg-slate-100 overflow-hidden" aria-hidden="true">
+                <div class="h-full rounded-full bg-emerald-700" style="width: {{ st.coverage_pct }}%"></div>
+              </div>
+              <span class="font-semibold {{ 'text-emerald-700' if st.coverage_pct > 0 else 'text-slate-500' }}">{{ st.coverage_pct }}%</span>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="mt-4 text-xs text-slate-500">No seeded states found.</p>
+  {% endif %}
+</section>
+{% endblock %}

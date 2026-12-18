@@ -16,6 +16,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.alerts.service import subscribe_official
+from app.analytics.coverage import national_coverage_report
 from app.analytics.velocity import trending_officials
 from app.auth.entitlements import (
     PRO_COOKIE_NAME,
@@ -28,6 +29,8 @@ from app.auth.entitlements import (
 from app.auth.service import ADMIN_COOKIE_NAME, require_admin, verify_admin_key
 from app.corrections.service import review_correction, submit_correction
 from app.curation.bulk_import import import_officials_csv
+from app.curation.enrichment_queue import discover_enrichment_gaps, process_enrichment_queue
+from app.curation.official_sources import ingest_inec_officials_csv
 from app.curation.pipeline import run_all_curation
 from app.curation.wikidata_officials import sync_wikidata_batch
 from app.database import get_session
@@ -1187,6 +1190,65 @@ def admin_run_curation(_: None = Depends(require_admin), session: Session = Depe
     except Exception as exc:  # noqa: BLE001
         msg = f"Curation failed: {exc}"
     return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.get("/admin/coverage", response_class=HTMLResponse)
+def admin_coverage_dashboard(
+    request: Request,
+    msg: str = Query(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    report = national_coverage_report(session)
+    return templates.TemplateResponse(
+        request,
+        "admin_coverage.html",
+        {
+            "title": "National Coverage & Enrichment — Gov Insights",
+            "active_nav": "admin",
+            "report": report,
+            "coverage": report,
+            "action_message": msg or None,
+        },
+    )
+
+
+@router.post("/admin/jobs/run-enrichment")
+def admin_run_enrichment(
+    limit: int = Form(default=20),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        disc = discover_enrichment_gaps(session, limit=100)
+        proc = process_enrichment_queue(session, limit=max(1, min(limit, 100)))
+        bump_generation()
+        msg = f"Enrichment queue: discovered {disc.get('created', 0)}, processed {proc.get('processed', 0)}"
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Enrichment failed: {exc}"
+    return RedirectResponse("/admin/coverage?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/import/inec")
+def admin_import_inec(
+    csv_text: str = Form(...),
+    source_name: str = Form(default="INEC Official List"),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        summary = ingest_inec_officials_csv(
+            session,
+            csv_text,
+            source_name=source_name.strip() or "INEC Official List",
+            source_url=source_url.strip(),
+        )
+        bump_generation()
+        msg = f"INEC Import: {summary.get('rows_processed', 0)} rows, {summary.get('positions_upserted', 0)} seats linked"
+    except Exception as exc:  # noqa: BLE001
+        msg = f"INEC Import failed: {exc}"
+    return RedirectResponse("/admin/coverage?msg=" + quote_plus(msg), status_code=303)
 
 
 @router.post("/admin/pro/keys/create", response_class=HTMLResponse)

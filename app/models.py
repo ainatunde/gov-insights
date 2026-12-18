@@ -94,6 +94,19 @@ POSITION_EVIDENCE_STANCES = (
     "contradicts",
     "appointment_announcement",
 )
+ENRICHMENT_TASK_KINDS = (
+    "wikipedia_bio",
+    "portrait_cache",
+    "wikidata_sync",
+    "source_verification",
+)
+ENRICHMENT_TASK_STATUSES = (
+    "pending",
+    "in_progress",
+    "completed",
+    "failed",
+    "skipped",
+)
 ACTIVITY_KINDS = ("bill", "hearing", "ruling", "tribunal", "probe", "declaration", "statement", "other")
 ACTIVITY_STATUSES = (
     "introduced",
@@ -519,3 +532,24 @@ class ProInquiry(SQLModel, table=True):
     needs: str = ""
     status: str = Field(default="new", index=True)
     created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class EnrichmentTask(SQLModel, table=True):
+    """Persistent autonomous enrichment queue item for officials and seats."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    target_kind: str = Field(default="official", index=True)
+    official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    seat_id: int | None = Field(default=None, foreign_key="officeseat.id", index=True)
+    task_kind: str = Field(index=True)
+    status: str = Field(default="pending", index=True)
+    priority: int = Field(default=50, index=True)
+    attempts: int = Field(default=0)
+    max_attempts: int = Field(default=3)
+    next_attempt_at: datetime | None = Field(default=None, index=True)
+    last_attempted_at: datetime | None = Field(default=None)
+    completed_at: datetime | None = Field(default=None)
+    last_error: str | None = Field(default=None)
+    decision_log: str = Field(default="")
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    updated_at: datetime = Field(default_factory=utcnow, index=True)

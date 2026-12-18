@@ -7,6 +7,8 @@ Checks:
 4. `judicial_retirement_watch`: flags unconfirmed judicial tenures past statutory retirement age (70/65).
 5. `relationship_evidence_coverage`: every `shown` OfficialRelation carries non-empty `evidence`.
 6. `source_registry_health`: reports active sources and any recent fetch errors.
+7. `seat_coverage_snapshot`: summarizes canonical `OfficeSeat` verification vs unknown/awaiting occupancy.
+8. `enrichment_queue_health`: reports pending and failed `EnrichmentTask` queue items.
 """
 from __future__ import annotations
 
@@ -14,7 +16,15 @@ from typing import Any
 
 from sqlmodel import Session, func, select
 
-from app.models import AdminRegion, Official, OfficialRelation, Position, Source
+from app.models import (
+    AdminRegion,
+    EnrichmentTask,
+    OfficeSeat,
+    Official,
+    OfficialRelation,
+    Position,
+    Source,
+)
 from app.people.temporal import is_knowledge_graph, judicial_retirement_alerts
 
 
@@ -98,6 +108,44 @@ def run_all_checks(session: Session) -> dict[str, Any]:
             "id": "source_registry_health",
             "status": "pass" if errored == 0 else "warn",
             "detail": f"{active_sources} active sources, {errored} with recent errors",
+        }
+    )
+
+    # 7. Canonical seat coverage snapshot
+    total_seats = session.exec(select(func.count(OfficeSeat.id))).one()
+    verified_or_acting = session.exec(
+        select(func.count(OfficeSeat.id)).where(
+            OfficeSeat.occupancy_status.in_(["occupied_verified", "occupied_acting"])
+        )
+    ).one()
+    unknown_or_awaiting = session.exec(
+        select(func.count(OfficeSeat.id)).where(
+            OfficeSeat.occupancy_status.in_(["incumbent_unknown", "awaiting_verification"])
+        )
+    ).one()
+    checks.append(
+        {
+            "id": "seat_coverage_snapshot",
+            "status": "pass" if (total_seats > 0 and verified_or_acting > 0) else "warn",
+            "detail": (
+                f"{total_seats} canonical seat(s): {verified_or_acting} verified/acting, "
+                f"{unknown_or_awaiting} unknown/awaiting verification"
+            ),
+        }
+    )
+
+    # 8. Enrichment queue health
+    pending_tasks = session.exec(
+        select(func.count(EnrichmentTask.id)).where(EnrichmentTask.status == "pending")
+    ).one()
+    failed_tasks = session.exec(
+        select(func.count(EnrichmentTask.id)).where(EnrichmentTask.status == "failed")
+    ).one()
+    checks.append(
+        {
+            "id": "enrichment_queue_health",
+            "status": "warn" if failed_tasks > 0 else "pass",
+            "detail": f"{pending_tasks} pending, {failed_tasks} failed enrichment task(s)",
         }
     )
 

@@ -10,6 +10,7 @@ from sqlmodel import Session
 
 from app.alerts.service import dispatch_alerts_for_recent_items
 from app.curation.career_news import process_curated_moves
+from app.curation.enrichment_queue import discover_enrichment_gaps, process_enrichment_queue
 from app.curation.gdelt_gkg import ingest_gdelt_latest
 from app.curation.google_news import ingest_google_news_beats, ingest_google_news_targeted
 from app.curation.rss import ingest_rss_sources
@@ -27,8 +28,10 @@ def run_all_curation(
     *,
     include_wikidata: bool = False,
     wikidata_limit: int = 30,
+    include_enrichment: bool = False,
+    enrichment_batch_size: int = 10,
 ) -> dict[str, Any]:
-    """Run optional Wikidata sync, RSS, Google News, GDELT, career moves, reconciliation, and alerts dispatch."""
+    """Run optional Wikidata sync, RSS, Google News, GDELT, career moves, reconciliation, alerts, and enrichment."""
     run = OperationalRun(job_name="curation_pipeline", status="running")
     session.add(run)
     session.commit()
@@ -53,6 +56,13 @@ def run_all_curation(
             ("alerts_dispatch", lambda: dispatch_alerts_for_recent_items(session)),
         ]
     )
+    if include_enrichment:
+        steps.extend(
+            [
+                ("enrichment_discover", lambda: discover_enrichment_gaps(session)),
+                ("enrichment_process", lambda: process_enrichment_queue(session, limit=enrichment_batch_size)),
+            ]
+        )
 
     for name, fn in steps:
         try:
