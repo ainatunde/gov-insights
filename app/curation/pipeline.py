@@ -10,6 +10,7 @@ from sqlmodel import Session
 
 from app.alerts.service import dispatch_alerts_for_recent_items
 from app.curation.career_news import process_curated_moves
+from app.curation.civic_activities import extract_civic_activities_from_items
 from app.curation.enrichment_queue import discover_enrichment_gaps, process_enrichment_queue
 from app.curation.gdelt_gkg import ingest_gdelt_latest
 from app.curation.google_news import ingest_google_news_beats, ingest_google_news_targeted
@@ -30,8 +31,9 @@ def run_all_curation(
     wikidata_limit: int = 30,
     include_enrichment: bool = False,
     enrichment_batch_size: int = 10,
+    include_activities: bool = True,
 ) -> dict[str, Any]:
-    """Run optional Wikidata sync, RSS, Google News, GDELT, career moves, reconciliation, alerts, and enrichment."""
+    """Run optional Wikidata sync, RSS, Google News, GDELT, career moves, civic activities, reconciliation, alerts, and enrichment."""
     run = OperationalRun(job_name="curation_pipeline", status="running")
     session.add(run)
     session.commit()
@@ -50,6 +52,12 @@ def run_all_curation(
             ("google_news_targeted", lambda: ingest_google_news_targeted(session)),
             ("gdelt_gkg", lambda: ingest_gdelt_latest(session)),
             ("career_moves", lambda: process_curated_moves(session)),
+        ]
+    )
+    if include_activities:
+        steps.append(("civic_activities", lambda: extract_civic_activities_from_items(session)))
+    steps.extend(
+        [
             ("temporal_reconcile", lambda: reconcile_temporal(session)),
             ("seat_statuses_reconcile", lambda: reconcile_seat_statuses(session)),
             ("relationships_reconcile", lambda: reconcile_relationships(session)),

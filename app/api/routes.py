@@ -9,6 +9,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.analytics.coverage import national_coverage_report
+from app.analytics.intelligence import ask_gov_insights, weekly_governance_changes
 from app.analytics.velocity import trending_officials
 from app.auth.entitlements import Feature, require_entitlement
 from app.database import get_session
@@ -201,6 +202,23 @@ def api_seat_coverage(session: Session = Depends(get_session)):
 @router.get("/coverage")
 def api_national_coverage(session: Session = Depends(get_session)):
     return national_coverage_report(session)
+
+
+@router.get("/intelligence/changes")
+def api_intelligence_changes(
+    days: int = Query(default=7, ge=1, le=90),
+    session: Session = Depends(get_session),
+):
+    return weekly_governance_changes(session, days=days)
+
+
+@router.get("/ask")
+def api_ask_gov_insights(
+    q: str = Query(default=""),
+    limit: int = Query(default=8, ge=1, le=30),
+    session: Session = Depends(get_session),
+):
+    return ask_gov_insights(session, q, limit=limit)
 
 
 @router.get("/seats/vacancies")

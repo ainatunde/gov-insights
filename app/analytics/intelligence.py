@@ -1,0 +1,1352 @@
+"""Weekly governance change detection and deterministic citation-grounded civic Q&A."""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+
+from sqlmodel import Session, select
+
+from app.models import (
+    ActivityEvent,
+    AdminRegion,
+    Institution,
+    OfficeMove,
+    OfficeSeat,
+    Official,
+    Position,
+    utcnow,
+)
+from app.people.temporal import judicial_retirement_alerts
+
+SAMPLE_ASK_QUERIES: tuple[str, ...] = (
+    "Who has served as Governor of Lagos State?",
+    "Which governors have served in the Senate?",
+    "Chief Justice of Nigeria",
+    "Recent LGA leadership changes",
+)
+
+_STOP_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "any",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "between",
+        "by",
+        "current",
+        "currently",
+        "did",
+        "do",
+        "does",
+        "for",
+        "former",
+        "from",
+        "had",
+        "has",
+        "have",
+        "held",
+        "holding",
+        "how",
+        "in",
+        "into",
+        "is",
+        "it",
+        "latest",
+        "list",
+        "many",
+        "nigeria",
+        "nigerian",
+        "now",
+        "of",
+        "on",
+        "or",
+        "past",
+        "previous",
+        "previously",
+        "recent",
+        "serve",
+        "served",
+        "serving",
+        "show",
+        "state",
+        "tell",
+        "than",
+        "that",
+        "the",
+        "their",
+        "these",
+        "those",
+        "to",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "with",
+    }
+)
+
+_WEEKLY_LIMITATIONS: tuple[str, ...] = (
+    "Unverified seats (incumbent_unknown or awaiting_verification) remain excluded from incumbency and vacancy claims until source-verified.",
+    "Civic activity records with status='allegation' reflect reported proceedings or allegations, not adjudicated guilt or final court verdicts.",
+    "Only active, publication-verified official records appear in public change summaries; pending office moves require editorial approval before updating tenures.",
+)
+
+_ASK_LIMITATIONS_TEXT = (
+    "Answers are grounded strictly in verified, source-attributed records in Gov Insights; "
+    "pending, rejected, or merged profiles are excluded. Unverified seats (incumbent_unknown or "
+    "awaiting_verification) are excluded from incumbency claims, and items marked 'allegation' "
+    "reflect reported proceedings rather than adjudicated guilt."
+)
+
+
+def _aware_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _iso_date(val: date | None) -> str | None:
+    return val.isoformat() if val is not None else None
+
+
+def _iso_dt(val: datetime | None) -> str | None:
+    aware = _aware_utc(val)
+    return aware.isoformat() if aware is not None else None
+
+
+def _verified_officials_map(session: Session) -> dict[int, Official]:
+    return {
+        o.id: o
+        for o in session.exec(
+            select(Official).where(
+                Official.active == True,  # noqa: E712
+                Official.publication_status == "verified",
+            )
+        )
+        if o.id is not None
+    }
+
+
+def _dedupe_citations(pairs: Iterable[tuple[str | None, str | None]]) -> list[dict[str, str | None]]:
+    seen: set[tuple[str, str]] = set()
+    citations: list[dict[str, str | None]] = []
+    for raw_name, raw_url in pairs:
+        name = (raw_name or "").strip()
+        url = (raw_url or "").strip() or None
+        if not name and not url:
+            continue
+        key = (name.lower(), (url or "").lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        citations.append({"source_name": name or (url or "Source"), "source_url": url})
+    return citations
+
+
+def _tokenize(text: str, *, include_stop: bool = False) -> list[str]:
+    tokens = re.findall(r"[a-z0-9]+", (text or "").lower())
+    if include_stop:
+        return tokens
+    return [tok for tok in tokens if len(tok) >= 2 and tok not in _STOP_WORDS]
+
+
+def _format_tenure_span(pos: Position) -> str:
+    start = pos.started_on.isoformat() if pos.started_on else "unknown start"
+    if pos.ended_on is not None:
+        end = pos.ended_on.isoformat()
+    elif pos.temporal_status == "current":
+        end = "present"
+    else:
+        end = "unknown end"
+    return f"{start} to {end}"
+
+
+def _position_sort_key(pos: Position) -> tuple[date, date, int]:
+    return (
+        pos.started_on or date.min,
+        pos.ended_on or date.max,
+        pos.id or 0,
+    )
+
+
+def _match_region_ids(
+    ql: str,
+    regions: dict[int, AdminRegion],
+) -> set[int]:
+    """Identify AdminRegion IDs (including child LGAs of matched states) mentioned in query."""
+    matched: set[int] = set()
+    matched_state_ids: set[int] = set()
+    for reg in regions.values():
+        if reg.id is None:
+            continue
+        name_l = reg.name.lower().strip()
+        if not name_l:
+            continue
+        # Strip trailing ' state' or ' lga' for matching if present
+        base_name = re.sub(r"\s+(state|lga|local government)$", "", name_l).strip()
+        candidates = {name_l}
+        if base_name and len(base_name) >= 3:
+            candidates.add(base_name)
+        if any(re.search(rf"\b{re.escape(c)}\b", ql) for c in candidates):
+            matched.add(reg.id)
+            if reg.kind == "state":
+                matched_state_ids.add(reg.id)
+
+    if matched_state_ids:
+        for reg in regions.values():
+            if reg.id is not None and reg.parent_id in matched_state_ids:
+                matched.add(reg.id)
+    return matched
+
+
+def _detect_role_facets(ql: str) -> list[str]:
+    facets: list[str] = []
+    if "deputy governor" in ql:
+        facets.append("deputy_governor")
+    elif re.search(r"\bgovernors?\b", ql):
+        facets.append("governor")
+
+    if re.search(r"\b(senate|senators?)\b", ql):
+        facets.append("senate")
+    if "house of representatives" in ql or "house of reps" in ql or re.search(r"\brepresentatives?\b", ql):
+        facets.append("house_of_reps")
+    if re.search(r"\bministers?\b", ql) or "federal executive council" in ql:
+        facets.append("minister")
+    if re.search(r"\b(judges?|justices?|judiciary|bench)\b", ql):
+        facets.append("judge")
+    if "attorney general" in ql or "attorney-general" in ql:
+        facets.append("attorney_general")
+    if re.search(r"\blga\b", ql) and re.search(r"\bchairm[ae]n\b", ql):
+        facets.append("lga_chairman")
+    elif "local government chairman" in ql or "local government chairmen" in ql:
+        facets.append("lga_chairman")
+    if re.search(r"\bspeaker\b", ql):
+        facets.append("speaker")
+    return facets
+
+
+def _position_matches_facet(
+    pos: Position,
+    inst: Institution | None,
+    facet: str,
+) -> bool:
+    title_l = (pos.title or "").lower()
+    inst_l = (inst.name if inst else "").lower()
+    inst_kind = (inst.kind if inst else "").lower()
+    branch = (pos.branch or "").lower()
+
+    if facet == "governor":
+        return "governor" in title_l and "deputy" not in title_l
+    if facet == "deputy_governor":
+        return "deputy governor" in title_l
+    if facet == "senate":
+        return "senator" in title_l or "senate" in title_l or "senate" in inst_l
+    if facet == "house_of_reps":
+        return (
+            "house of representatives" in inst_l
+            or "house of representatives" in title_l
+            or ("member" in title_l and "representative" in title_l)
+            or title_l.startswith("representative")
+        )
+    if facet == "minister":
+        return "minister" in title_l and "prime minister" not in title_l
+    if facet == "judge":
+        return (
+            branch == "judicial"
+            or inst_kind == "judiciary"
+            or "justice" in title_l
+            or "judge" in title_l
+        )
+    if facet == "attorney_general":
+        return "attorney general" in title_l or "attorney-general" in title_l
+    if facet == "lga_chairman":
+        return (
+            branch == "local_government"
+            or inst_kind == "local_government"
+            or ("chairman" in title_l and ("lga" in title_l or "council" in inst_l or "local government" in inst_l))
+        )
+    if facet == "speaker":
+        return "speaker" in title_l
+    return False
+
+
+def weekly_governance_changes(
+    session: Session,
+    *,
+    days: int = 7,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Detect verified weekly governance changes and editorial items requiring attention."""
+    ref_now = _aware_utc(now) or utcnow()
+    window_days = max(1, int(days))
+    cutoff = ref_now - timedelta(days=window_days)
+    cutoff_date = cutoff.date()
+    stale_cutoff = ref_now - timedelta(days=90)
+
+    verified_officials = _verified_officials_map(session)
+    insts = {i.id: i for i in session.exec(select(Institution)) if i.id is not None}
+
+    # 1. Recent approved/auto-approved moves on verified active officials
+    approved_moves = list(
+        session.exec(
+            select(OfficeMove).where(OfficeMove.status.in_(["approved", "auto_approved"]))
+        )
+    )
+    filtered_moves: list[tuple[datetime, OfficeMove]] = []
+    for move in approved_moves:
+        if move.official_id not in verified_officials:
+            continue
+        ts = _aware_utc(move.reviewed_at or move.created_at)
+        if ts is None or ts < cutoff:
+            continue
+        filtered_moves.append((ts, move))
+    filtered_moves.sort(
+        key=lambda pair: (pair[0], pair[1].effective_on or date.min, pair[1].id or 0),
+        reverse=True,
+    )
+
+    recent_appointments_and_moves: list[dict[str, Any]] = []
+    citation_pairs: list[tuple[str | None, str | None]] = []
+    for ts, move in filtered_moves[:15]:
+        off = verified_officials[move.official_id]
+        inst = insts.get(move.to_institution_id) if move.to_institution_id is not None else None
+        recent_appointments_and_moves.append(
+            {
+                "id": move.id,
+                "official_id": off.id,
+                "official_name": off.name,
+                "official_slug": off.slug,
+                "move_kind": move.move_kind,
+                "to_title": move.to_title or "",
+                "to_seat_slug": move.to_seat_slug,
+                "to_is_acting": bool(move.to_is_acting),
+                "institution_name": inst.name if inst else None,
+                "effective_on": _iso_date(move.effective_on),
+                "reviewed_at": ts.isoformat(),
+                "source_name": move.source_name,
+                "source_url": move.source_url,
+            }
+        )
+        citation_pairs.append((move.source_name, move.source_url))
+
+    # 2. Recent civic activities on verified active officials
+    all_activities = list(session.exec(select(ActivityEvent)))
+    filtered_activities: list[tuple[date, datetime, ActivityEvent]] = []
+    for ev in all_activities:
+        if ev.official_id not in verified_officials:
+            continue
+        ev_created = _aware_utc(ev.created_at)
+        in_window = (ev_created is not None and ev_created >= cutoff) or (
+            ev.event_date is not None and ev.event_date >= cutoff_date
+        )
+        if not in_window:
+            continue
+        sort_d = ev.event_date or (ev_created.date() if ev_created else cutoff_date)
+        filtered_activities.append((sort_d, ev_created or cutoff, ev))
+    filtered_activities.sort(key=lambda item: (item[0], item[1], item[2].id or 0), reverse=True)
+
+    recent_civic_activities: list[dict[str, Any]] = []
+    for _, _, ev in filtered_activities[:15]:
+        off = verified_officials[ev.official_id]
+        inst = insts.get(ev.institution_id) if ev.institution_id is not None else None
+        recent_civic_activities.append(
+            {
+                "id": ev.id,
+                "official_id": off.id,
+                "official_name": off.name,
+                "official_slug": off.slug,
+                "institution_name": inst.name if inst else None,
+                "kind": ev.kind,
+                "status": ev.status,
+                "is_allegation": ev.status == "allegation",
+                "title": ev.title,
+                "summary": ev.summary,
+                "event_date": _iso_date(ev.event_date),
+                "source_name": ev.source_name,
+                "source_url": ev.source_url,
+            }
+        )
+        citation_pairs.append((ev.source_name, ev.source_url))
+
+    # 3. Newly verified seats & current verified position lookup
+    all_seats = list(session.exec(select(OfficeSeat)))
+    verified_positions = (
+        list(
+            session.exec(
+                select(Position).where(Position.official_id.in_(list(verified_officials)))
+            )
+        )
+        if verified_officials
+        else []
+    )
+
+    current_by_seat_id: dict[int, Position] = {}
+    current_by_seat_slug: dict[str, Position] = {}
+    stale_positions_count = 0
+    for pos in verified_positions:
+        if pos.ended_on is None and pos.temporal_status == "current":
+            confirmed_at = _aware_utc(pos.last_confirmed_at)
+            if confirmed_at is None or confirmed_at < stale_cutoff:
+                stale_positions_count += 1
+            if pos.seat_id is not None and pos.seat_id not in current_by_seat_id:
+                current_by_seat_id[pos.seat_id] = pos
+            if pos.seat_slug and pos.seat_slug not in current_by_seat_slug:
+                current_by_seat_slug[pos.seat_slug] = pos
+
+    recent_seats: list[tuple[datetime, OfficeSeat]] = []
+    unverified_seats_count = 0
+    for seat in all_seats:
+        if seat.occupancy_status in ("incumbent_unknown", "awaiting_verification"):
+            unverified_seats_count += 1
+        if seat.occupancy_status in ("occupied_verified", "occupied_acting"):
+            v_at = _aware_utc(seat.last_verified_at)
+            if v_at is not None and v_at >= cutoff:
+                recent_seats.append((v_at, seat))
+
+    recent_seats.sort(key=lambda pair: (pair[0], pair[1].id or 0), reverse=True)
+    newly_verified_seats: list[dict[str, Any]] = []
+    for v_at, seat in recent_seats[:15]:
+        inst = insts.get(seat.institution_id)
+        holder_pos = (
+            current_by_seat_id.get(seat.id) if seat.id is not None else None
+        ) or current_by_seat_slug.get(seat.slug)
+        holder_off = verified_officials.get(holder_pos.official_id) if holder_pos else None
+        newly_verified_seats.append(
+            {
+                "id": seat.id,
+                "slug": seat.slug,
+                "title": seat.title,
+                "branch": seat.branch,
+                "occupancy_status": seat.occupancy_status,
+                "institution_name": inst.name if inst else None,
+                "holder_name": holder_off.name if holder_off else None,
+                "holder_slug": holder_off.slug if holder_off else None,
+                "last_verified_at": v_at.isoformat(),
+                "source_name": holder_pos.source_name if holder_pos else None,
+                "source_url": holder_pos.source_url if holder_pos else None,
+            }
+        )
+        if holder_pos is not None:
+            citation_pairs.append((holder_pos.source_name, holder_pos.source_url))
+
+    # 4. Requires attention
+    pending_moves_rows = list(
+        session.exec(select(OfficeMove).where(OfficeMove.status == "pending"))
+    )
+    pending_moves_rows.sort(
+        key=lambda m: (_aware_utc(m.created_at) or ref_now, m.id or 0),
+        reverse=True,
+    )
+    pending_moves: list[dict[str, Any]] = []
+    for m in pending_moves_rows[:10]:
+        off = verified_officials.get(m.official_id)
+        inst = insts.get(m.to_institution_id) if m.to_institution_id is not None else None
+        pending_moves.append(
+            {
+                "id": m.id,
+                "official_name": off.name if off else "Pending-review official",
+                "official_slug": off.slug if off else None,
+                "move_kind": m.move_kind,
+                "to_title": m.to_title or "",
+                "institution_name": inst.name if inst else None,
+                "effective_on": _iso_date(m.effective_on),
+                "source_name": m.source_name,
+                "source_url": m.source_url,
+                "status": m.status,
+            }
+        )
+
+    raw_retirement_alerts = judicial_retirement_alerts(session)
+    retirement_alerts: list[dict[str, Any]] = []
+    for alert in raw_retirement_alerts:
+        off_id = alert.get("official_id")
+        if off_id not in verified_officials:
+            continue
+        enriched = dict(alert)
+        enriched["official_slug"] = verified_officials[off_id].slug
+        retirement_alerts.append(enriched)
+
+    return {
+        "window_days": window_days,
+        "as_of": ref_now.isoformat(),
+        "cutoff": cutoff.isoformat(),
+        "what_changed": {
+            "recent_appointments_and_moves": recent_appointments_and_moves,
+            "recent_civic_activities": recent_civic_activities,
+            "newly_verified_seats": newly_verified_seats,
+        },
+        "requires_attention": {
+            "pending_moves_count": len(pending_moves_rows),
+            "pending_moves": pending_moves,
+            "judicial_retirement_alerts": retirement_alerts,
+            "stale_positions_count": stale_positions_count,
+            "unverified_seats_count": unverified_seats_count,
+        },
+        "limitations": list(_WEEKLY_LIMITATIONS),
+        "citations": _dedupe_citations(citation_pairs),
+    }
+
+
+def _classify_intent(ql: str) -> tuple[str, list[str]]:
+    facets = _detect_role_facets(ql)
+    if len(facets) >= 2:
+        return "cross_institution_overlap", facets
+
+    tokens = set(_tokenize(ql, include_stop=True))
+    activity_triggers = {
+        "bill",
+        "bills",
+        "ruling",
+        "rulings",
+        "tribunal",
+        "tribunals",
+        "hearing",
+        "hearings",
+        "probe",
+        "probes",
+        "judgment",
+        "judgement",
+        "allegation",
+        "allegations",
+        "indictment",
+        "declaration",
+        "declarations",
+        "trial",
+        "petition",
+    }
+    if tokens & activity_triggers or (
+        "court" in tokens
+        and not any(p in ql for p in ("chief justice", "president of the court", "justice of the"))
+    ):
+        return "civic_activities", facets
+
+    if (
+        "lga" in tokens
+        or "lgas" in tokens
+        or "local government" in ql
+        or any(w in tokens for w in ("vacant", "vacancy", "vacancies", "acting", "chairmanship", "chairmanships", "chairmen"))
+    ):
+        return "lga_and_seats", facets
+
+    timeline_phrases = (
+        "who has served",
+        "who served",
+        "who is",
+        "who was",
+        "succession",
+        "predecessor",
+        "successor",
+        "chief justice",
+        "governor of",
+        "deputy governor of",
+        "chairman of",
+        "minister of",
+        "senate president",
+        "speaker of",
+        "president of nigeria",
+    )
+    if ql.startswith("who") or any(p in ql for p in timeline_phrases):
+        return "officeholder_timeline", facets
+
+    return "general_lookup", facets
+
+
+def _answer_cross_institution(
+    q: str,
+    ql: str,
+    facets: list[str],
+    verified_officials: dict[int, Official],
+    positions_by_official: dict[int, list[Position]],
+    insts: dict[int, Institution],
+    regions: dict[int, AdminRegion],
+    limit: int,
+) -> dict[str, Any]:
+    target_facets = facets[:2]
+    matched_region_ids = _match_region_ids(ql, regions)
+
+    matches: list[tuple[int, Official, list[Position]]] = []
+    for off_id, off in verified_officials.items():
+        pos_list = positions_by_official.get(off_id, [])
+        if not pos_list:
+            continue
+        facet_hits: dict[str, list[Position]] = {}
+        for facet in target_facets:
+            matched_pos = [
+                p for p in pos_list if _position_matches_facet(p, insts.get(p.institution_id), facet)
+            ]
+            if matched_pos:
+                facet_hits[facet] = matched_pos
+        if len(facet_hits) < len(target_facets):
+            continue
+
+        combined: list[Position] = []
+        seen_pid: set[int | None] = set()
+        for facet in target_facets:
+            for p in facet_hits[facet]:
+                if p.id not in seen_pid:
+                    seen_pid.add(p.id)
+                    combined.append(p)
+        combined.sort(key=_position_sort_key)
+
+        region_bonus = 0
+        if matched_region_ids:
+            if off.state_region_id in matched_region_ids or off.lga_region_id in matched_region_ids:
+                region_bonus += 2
+            for p in combined:
+                inst = insts.get(p.institution_id)
+                if inst and inst.region_id in matched_region_ids:
+                    region_bonus += 2
+            if region_bonus == 0:
+                continue
+
+        matches.append((region_bonus, off, combined))
+
+    matches.sort(key=lambda item: (-item[0], item[1].name.lower()))
+    selected = matches[:limit]
+
+    facts: list[dict[str, Any]] = []
+    citation_pairs: list[tuple[str | None, str | None]] = []
+    for _, off, pos_list in selected:
+        parts: list[str] = []
+        serialized_positions: list[dict[str, Any]] = []
+        for p in pos_list:
+            inst = insts.get(p.institution_id)
+            inst_label = f" ({inst.name})" if inst else ""
+            parts.append(f"{p.title}{inst_label} [{_format_tenure_span(p)}, {p.temporal_status}]")
+            citation_pairs.append((p.source_name, p.source_url))
+            serialized_positions.append(
+                {
+                    "title": p.title,
+                    "institution_name": inst.name if inst else None,
+                    "started_on": _iso_date(p.started_on),
+                    "ended_on": _iso_date(p.ended_on),
+                    "temporal_status": p.temporal_status,
+                    "source_name": p.source_name,
+                    "source_url": p.source_url,
+                }
+            )
+        primary_pos = pos_list[-1]
+        facts.append(
+            {
+                "title": off.name,
+                "detail": " | ".join(parts),
+                "url": f"/officials/{off.slug}",
+                "source_name": primary_pos.source_name,
+                "source_url": primary_pos.source_url,
+                "badge": "Cross-Institution",
+                "positions": serialized_positions,
+            }
+        )
+
+    facet_labels = " and ".join(f.replace("_", " ") for f in target_facets)
+    if facts:
+        answer = (
+            f"Found {len(matches)} verified official(s) with recorded roles across both {facet_labels}; "
+            f"showing {len(facts)}."
+        )
+    else:
+        answer = f"No verified officials in the database currently show recorded positions across both {facet_labels}."
+
+    return {
+        "query": q,
+        "intent": "cross_institution_overlap",
+        "answer": answer,
+        "facts": facts,
+        "citations": _dedupe_citations(citation_pairs),
+        "limitations": _ASK_LIMITATIONS_TEXT,
+    }
+
+
+def _general_lookup_facts(
+    q: str,
+    ql: str,
+    verified_officials: dict[int, Official],
+    positions_by_official: dict[int, list[Position]],
+    insts: dict[int, Institution],
+    seats: list[OfficeSeat],
+    activities: list[ActivityEvent],
+    limit: int,
+) -> tuple[list[dict[str, Any]], list[tuple[str | None, str | None]]]:
+    tokens = _tokenize(q)
+    if not tokens:
+        tokens = _tokenize(q, include_stop=True)
+
+    scored: list[tuple[int, dict[str, Any], tuple[str | None, str | None]]] = []
+
+    for off_id, off in verified_officials.items():
+        haystack = " ".join(
+            [
+                off.name,
+                off.normalized_name,
+                off.summary or "",
+                off.hometown or "",
+                off.party_slug or "",
+            ]
+        ).lower()
+        score = sum(2 if tok in off.name.lower() else 1 for tok in tokens if tok in haystack)
+        if ql and ql in off.name.lower():
+            score += 4
+        if score <= 0:
+            continue
+        pos_list = sorted(positions_by_official.get(off_id, []), key=_position_sort_key)
+        current_pos = next(
+            (p for p in reversed(pos_list) if p.ended_on is None and p.temporal_status == "current"),
+            pos_list[-1] if pos_list else None,
+        )
+        if current_pos:
+            inst = insts.get(current_pos.institution_id)
+            detail = f"{current_pos.title}" + (f" · {inst.name}" if inst else "") + f" ({current_pos.temporal_status})"
+            src_name, src_url = current_pos.source_name, current_pos.source_url
+            badge = current_pos.temporal_status
+        else:
+            detail = off.summary or "Verified public official record."
+            src_name, src_url = "Gov Insights Verified Registry", None
+            badge = "Verified Official"
+        scored.append(
+            (
+                score,
+                {
+                    "title": off.name,
+                    "detail": detail,
+                    "url": f"/officials/{off.slug}",
+                    "source_name": src_name,
+                    "source_url": src_url,
+                    "badge": badge,
+                },
+                (src_name, src_url),
+            )
+        )
+
+    for seat in seats:
+        inst = insts.get(seat.institution_id)
+        haystack = f"{seat.title} {seat.slug} {inst.name if inst else ''}".lower()
+        score = sum(1 for tok in tokens if tok in haystack)
+        if score <= 0:
+            continue
+        scored.append(
+            (
+                score,
+                {
+                    "title": seat.title,
+                    "detail": f"{inst.name if inst else 'Public Office'} · Seat status: {seat.occupancy_status.replace('_', ' ')}",
+                    "url": f"/seats?seat={seat.slug}",
+                    "source_name": "Gov Insights Seat Registry",
+                    "source_url": None,
+                    "badge": seat.occupancy_status,
+                },
+                ("Gov Insights Seat Registry", None),
+            )
+        )
+
+    for inst in insts.values():
+        haystack = f"{inst.name} {inst.description or ''}".lower()
+        score = sum(1 for tok in tokens if tok in haystack)
+        if score <= 0:
+            continue
+        scored.append(
+            (
+                score,
+                {
+                    "title": inst.name,
+                    "detail": f"{inst.kind.replace('_', ' ').title()} · {inst.description or 'Verified institutional record.'}",
+                    "url": f"/institutions/{inst.slug}",
+                    "source_name": "Gov Insights Institutional Registry",
+                    "source_url": inst.website,
+                    "badge": inst.kind.replace("_", " "),
+                },
+                ("Gov Insights Institutional Registry", inst.website),
+            )
+        )
+
+    for ev in activities:
+        if ev.official_id not in verified_officials:
+            continue
+        off = verified_officials[ev.official_id]
+        haystack = f"{ev.title} {ev.summary or ''} {off.name}".lower()
+        score = sum(1 for tok in tokens if tok in haystack)
+        if score <= 0:
+            continue
+        scored.append(
+            (
+                score,
+                {
+                    "title": f"{ev.title} ({off.name})",
+                    "detail": ev.summary or f"{ev.kind} ({ev.status})",
+                    "url": f"/officials/{off.slug}",
+                    "source_name": ev.source_name,
+                    "source_url": ev.source_url,
+                    "badge": "allegation" if ev.status == "allegation" else f"{ev.kind} · {ev.status}",
+                },
+                (ev.source_name, ev.source_url),
+            )
+        )
+
+    scored.sort(key=lambda item: (-item[0], item[1]["title"].lower()))
+    top = scored[:limit]
+    return [item[1] for item in top], [item[2] for item in top]
+
+
+def _answer_officeholder_timeline(
+    q: str,
+    ql: str,
+    verified_officials: dict[int, Official],
+    positions: list[Position],
+    positions_by_official: dict[int, list[Position]],
+    insts: dict[int, Institution],
+    regions: dict[int, AdminRegion],
+    seats: list[OfficeSeat],
+    activities: list[ActivityEvent],
+    limit: int,
+) -> dict[str, Any]:
+    tokens = _tokenize(q)
+    matched_region_ids = _match_region_ids(ql, regions)
+    wants_deputy = "deputy" in ql
+
+    # 1. Score canonical seats
+    best_seat: OfficeSeat | None = None
+    best_seat_score = 0
+    for seat in seats:
+        inst = insts.get(seat.institution_id)
+        reg = regions.get(seat.region_id) if seat.region_id is not None else None
+        seat_text = " ".join(
+            [seat.title, seat.slug.replace("-", " "), inst.name if inst else "", reg.name if reg else ""]
+        ).lower()
+        if not wants_deputy and "deputy" in seat.title.lower():
+            continue
+        score = sum(2 if tok in seat.title.lower() else 1 for tok in tokens if tok in seat_text)
+        if matched_region_ids and (
+            seat.region_id in matched_region_ids or (inst and inst.region_id in matched_region_ids)
+        ):
+            score += 3
+        if score > best_seat_score:
+            best_seat_score = score
+            best_seat = seat
+
+    # Require at least meaningful overlap on the seat title if tokens exist
+    matched_positions: list[Position] = []
+    if best_seat is not None and best_seat_score >= max(2, len(tokens)):
+        seat_positions = [
+            p
+            for p in positions
+            if p.seat_id == best_seat.id or (best_seat.slug and p.seat_slug == best_seat.slug)
+        ]
+        matched_positions.extend(seat_positions)
+
+    # 2. Also match verified Position titles / Institutions / Regions when seat link wasn't populated
+    if not matched_positions and tokens:
+        scored_pos: list[tuple[int, Position]] = []
+        for pos in positions:
+            if not wants_deputy and "deputy" in (pos.title or "").lower():
+                continue
+            inst = insts.get(pos.institution_id)
+            reg = regions.get(inst.region_id) if inst and inst.region_id is not None else None
+            pos_text = " ".join(
+                [pos.title or "", inst.name if inst else "", reg.name if reg else ""]
+            ).lower()
+            hits = [tok for tok in tokens if tok in pos_text]
+            if not hits:
+                continue
+            score = len(hits)
+            if all(tok in pos_text for tok in tokens):
+                score += 3
+            if matched_region_ids and inst and inst.region_id in matched_region_ids:
+                score += 2
+            # Require at least half of significant tokens (or >=2 tokens, or 1 if only 1 token)
+            min_required = 1 if len(tokens) == 1 else max(2, (len(tokens) + 1) // 2)
+            if len(hits) >= min_required:
+                scored_pos.append((score, pos))
+
+        if scored_pos:
+            max_score = max(s for s, _ in scored_pos)
+            matched_positions = [p for s, p in scored_pos if s >= max(1, max_score - 1)]
+
+    # Deduplicate and sort chronologically
+    seen_ids: set[int | None] = set()
+    unique_positions: list[Position] = []
+    for pos in matched_positions:
+        if pos.id in seen_ids:
+            continue
+        seen_ids.add(pos.id)
+        unique_positions.append(pos)
+    unique_positions.sort(key=_position_sort_key)
+
+    if unique_positions:
+        windowed = unique_positions[-limit:]
+        facts: list[dict[str, Any]] = []
+        citation_pairs: list[tuple[str | None, str | None]] = []
+        current_holders: list[str] = []
+
+        for pos in windowed:
+            off = verified_officials.get(pos.official_id)
+            if off is None:
+                continue
+            inst = insts.get(pos.institution_id)
+            span = _format_tenure_span(pos)
+            if pos.ended_on is None and pos.temporal_status == "current":
+                current_holders.append(off.name)
+            badge = "Acting" if pos.is_acting else pos.temporal_status
+            facts.append(
+                {
+                    "title": f"{off.name} — {pos.title}",
+                    "detail": f"{inst.name if inst else 'Public Office'} · {span} · Status: {pos.temporal_status}",
+                    "url": f"/officials/{off.slug}",
+                    "source_name": pos.source_name,
+                    "source_url": pos.source_url,
+                    "badge": badge,
+                    "started_on": _iso_date(pos.started_on),
+                    "ended_on": _iso_date(pos.ended_on),
+                    "temporal_status": pos.temporal_status,
+                }
+            )
+            citation_pairs.append((pos.source_name, pos.source_url))
+
+        if current_holders:
+            answer = (
+                f"Current verified officeholder: {', '.join(current_holders)}. "
+                f"Showing {len(facts)} chronological tenure record(s) from verified sources."
+            )
+        elif best_seat and best_seat.occupancy_status == "confirmed_vacant":
+            answer = (
+                f"{best_seat.title} is currently confirmed vacant. "
+                f"Showing {len(facts)} historical verified holder(s)."
+            )
+        else:
+            answer = (
+                f"Found {len(unique_positions)} verified tenure record(s) matching '{q}' "
+                f"(no confirmed current incumbent on record)."
+            )
+
+        return {
+            "query": q,
+            "intent": "officeholder_timeline",
+            "answer": answer,
+            "facts": facts,
+            "citations": _dedupe_citations(citation_pairs),
+            "limitations": _ASK_LIMITATIONS_TEXT,
+        }
+
+    # 3. If a seat matched without verified position holders (e.g. vacant or unverified seat)
+    if best_seat is not None and best_seat_score >= max(2, len(tokens)):
+        inst = insts.get(best_seat.institution_id)
+        if best_seat.occupancy_status in ("incumbent_unknown", "awaiting_verification"):
+            answer = (
+                f"{best_seat.title} is currently marked '{best_seat.occupancy_status}' "
+                "and has no verified incumbent on record."
+            )
+        else:
+            answer = (
+                f"{best_seat.title} is marked '{best_seat.occupancy_status}' with no verified holder entries."
+            )
+        return {
+            "query": q,
+            "intent": "officeholder_timeline",
+            "answer": answer,
+            "facts": [
+                {
+                    "title": best_seat.title,
+                    "detail": f"{inst.name if inst else 'Public Office'} · Seat status: {best_seat.occupancy_status.replace('_', ' ')}",
+                    "url": f"/seats?seat={best_seat.slug}",
+                    "source_name": "Gov Insights Seat Registry",
+                    "source_url": None,
+                    "badge": best_seat.occupancy_status,
+                }
+            ],
+            "citations": [{"source_name": "Gov Insights Seat Registry", "source_url": None}],
+            "limitations": _ASK_LIMITATIONS_TEXT,
+        }
+
+    # 4. Fallback to verified official/entity lookup (e.g. "Who is <Name>?")
+    fallback_facts, fallback_cites = _general_lookup_facts(
+        q, ql, verified_officials, positions_by_official, insts, seats, activities, limit
+    )
+    answer = (
+        f"Found {len(fallback_facts)} verified record(s) matching '{q}'."
+        if fallback_facts
+        else f"No verified officeholder or tenure records matched '{q}'."
+    )
+    return {
+        "query": q,
+        "intent": "officeholder_timeline",
+        "answer": answer,
+        "facts": fallback_facts,
+        "citations": _dedupe_citations(fallback_cites),
+        "limitations": _ASK_LIMITATIONS_TEXT,
+    }
+
+
+def _answer_lga_and_seats(
+    session: Session,
+    q: str,
+    ql: str,
+    verified_officials: dict[int, Official],
+    positions: list[Position],
+    insts: dict[int, Institution],
+    regions: dict[int, AdminRegion],
+    seats: list[OfficeSeat],
+    limit: int,
+) -> dict[str, Any]:
+    matched_region_ids = _match_region_ids(ql, regions)
+    tokens = _tokenize(q)
+
+    wants_lga = "lga" in ql or "local government" in ql or "chairm" in ql
+    wants_vacant = "vacant" in ql or "vacanc" in ql
+    wants_acting = "acting" in ql
+
+    current_by_seat_id: dict[int, Position] = {}
+    current_by_seat_slug: dict[str, Position] = {}
+    for pos in positions:
+        if pos.ended_on is None and pos.temporal_status == "current":
+            if pos.seat_id is not None and pos.seat_id not in current_by_seat_id:
+                current_by_seat_id[pos.seat_id] = pos
+            if pos.seat_slug and pos.seat_slug not in current_by_seat_slug:
+                current_by_seat_slug[pos.seat_slug] = pos
+
+    candidate_seats: list[OfficeSeat] = []
+    for seat in seats:
+        inst = insts.get(seat.institution_id)
+        is_lga = seat.branch == "local_government" or seat.slug.startswith("chairman-")
+        if wants_lga and not is_lga:
+            continue
+        if wants_vacant and seat.occupancy_status != "confirmed_vacant":
+            continue
+        if wants_acting and seat.occupancy_status != "occupied_acting":
+            continue
+        if matched_region_ids:
+            in_region = seat.region_id in matched_region_ids or (
+                inst is not None and inst.region_id in matched_region_ids
+            )
+            if not in_region:
+                continue
+        candidate_seats.append(seat)
+
+    # Recent approved moves on verified officials (matching LGA/state if requested)
+    approved_moves = list(
+        session.exec(
+            select(OfficeMove).where(OfficeMove.status.in_(["approved", "auto_approved"]))
+        )
+    )
+    relevant_moves: list[OfficeMove] = []
+    for mv in approved_moves:
+        if mv.official_id not in verified_officials:
+            continue
+        inst = insts.get(mv.to_institution_id) if mv.to_institution_id is not None else None
+        is_lga_move = (
+            (mv.to_branch == "local_government")
+            or (inst is not None and inst.kind == "local_government")
+            or (mv.to_seat_slug or "").startswith("chairman-")
+            or "lga" in (mv.to_title or "").lower()
+            or "local government" in (mv.to_title or "").lower()
+        )
+        if wants_lga and not is_lga_move:
+            continue
+        if wants_acting and not mv.to_is_acting:
+            continue
+        if matched_region_ids:
+            off = verified_officials[mv.official_id]
+            in_region = (
+                (inst is not None and inst.region_id in matched_region_ids)
+                or off.state_region_id in matched_region_ids
+                or off.lga_region_id in matched_region_ids
+            )
+            if not in_region:
+                continue
+        relevant_moves.append(mv)
+    relevant_moves.sort(
+        key=lambda m: (_aware_utc(m.reviewed_at or m.created_at) or datetime.min.replace(tzinfo=timezone.utc), m.id or 0),
+        reverse=True,
+    )
+
+    facts: list[dict[str, Any]] = []
+    citation_pairs: list[tuple[str | None, str | None]] = []
+
+    for mv in relevant_moves[: max(1, limit // 2)]:
+        off = verified_officials[mv.official_id]
+        inst = insts.get(mv.to_institution_id) if mv.to_institution_id is not None else None
+        eff = f"Effective {mv.effective_on.isoformat()}" if mv.effective_on else "Effective date unrecorded"
+        facts.append(
+            {
+                "title": f"{off.name} — {mv.to_title or mv.move_kind.replace('_', ' ').title()}",
+                "detail": f"{inst.name if inst else 'Public Office'} · {mv.move_kind.replace('_', ' ')} · {eff}",
+                "url": f"/officials/{off.slug}",
+                "source_name": mv.source_name,
+                "source_url": mv.source_url,
+                "badge": f"Move · {mv.move_kind}",
+            }
+        )
+        citation_pairs.append((mv.source_name, mv.source_url))
+
+    # Prioritize verified occupied / acting / confirmed vacant seats over unverified ones
+    status_rank = {
+        "confirmed_vacant": 0,
+        "occupied_acting": 1,
+        "occupied_verified": 2,
+        "disputed": 3,
+        "awaiting_verification": 4,
+        "incumbent_unknown": 5,
+        "abolished": 6,
+    }
+    candidate_seats.sort(
+        key=lambda s: (
+            status_rank.get(s.occupancy_status, 9),
+            -sum(1 for tok in tokens if tok in f"{s.title} {s.slug}".lower()),
+            s.title.lower(),
+        )
+    )
+
+    remaining_slots = max(0, limit - len(facts))
+    for seat in candidate_seats[:remaining_slots]:
+        inst = insts.get(seat.institution_id)
+        holder_pos = (
+            current_by_seat_id.get(seat.id) if seat.id is not None else None
+        ) or current_by_seat_slug.get(seat.slug)
+        holder_off = verified_officials.get(holder_pos.official_id) if holder_pos else None
+
+        if seat.occupancy_status in ("occupied_verified", "occupied_acting") and holder_off:
+            detail = (
+                f"{inst.name if inst else 'Public Office'} · Verified holder: {holder_off.name}"
+                + (" (Acting)" if seat.occupancy_status == "occupied_acting" else "")
+            )
+            src_name = holder_pos.source_name if holder_pos else "Gov Insights Seat Registry"
+            src_url = holder_pos.source_url if holder_pos else None
+        elif seat.occupancy_status in ("incumbent_unknown", "awaiting_verification"):
+            detail = (
+                f"{inst.name if inst else 'Public Office'} · Unverified seat "
+                "(excluded from incumbency claims until verified)"
+            )
+            src_name = "Gov Insights Seat Registry"
+            src_url = None
+        else:
+            detail = f"{inst.name if inst else 'Public Office'} · Status: {seat.occupancy_status.replace('_', ' ')}"
+            src_name = "Gov Insights Seat Registry"
+            src_url = None
+
+        facts.append(
+            {
+                "title": seat.title,
+                "detail": detail,
+                "url": f"/seats?seat={seat.slug}",
+                "source_name": src_name,
+                "source_url": src_url,
+                "badge": seat.occupancy_status,
+            }
+        )
+        citation_pairs.append((src_name, src_url))
+
+    verified_occupied_ct = sum(
+        1 for s in candidate_seats if s.occupancy_status in ("occupied_verified", "occupied_acting")
+    )
+    vacant_ct = sum(1 for s in candidate_seats if s.occupancy_status == "confirmed_vacant")
+    unverified_ct = sum(
+        1 for s in candidate_seats if s.occupancy_status in ("incumbent_unknown", "awaiting_verification")
+    )
+
+    if facts:
+        answer = (
+            f"Found {len(relevant_moves)} verified office move(s) and {len(candidate_seats)} matching seat(s) "
+            f"({verified_occupied_ct} verified/acting occupied, {vacant_ct} confirmed vacant, "
+            f"{unverified_ct} unverified excluded from incumbency claims)."
+        )
+    else:
+        answer = f"No verified LGA or seat records matched '{q}'."
+
+    return {
+        "query": q,
+        "intent": "lga_and_seats",
+        "answer": answer,
+        "facts": facts,
+        "citations": _dedupe_citations(citation_pairs),
+        "limitations": _ASK_LIMITATIONS_TEXT,
+    }
+
+
+def _answer_civic_activities(
+    q: str,
+    ql: str,
+    verified_officials: dict[int, Official],
+    insts: dict[int, Institution],
+    activities: list[ActivityEvent],
+    limit: int,
+) -> dict[str, Any]:
+    tokens = _tokenize(q)
+    kind_map = {
+        "bill": "bill",
+        "bills": "bill",
+        "hearing": "hearing",
+        "hearings": "hearing",
+        "ruling": "ruling",
+        "rulings": "ruling",
+        "judgment": "ruling",
+        "judgement": "ruling",
+        "tribunal": "tribunal",
+        "tribunals": "tribunal",
+        "probe": "probe",
+        "probes": "probe",
+        "declaration": "declaration",
+        "declarations": "declaration",
+    }
+    requested_kinds = {kind_map[tok] for tok in _tokenize(ql, include_stop=True) if tok in kind_map}
+    if "court" in ql and not requested_kinds:
+        requested_kinds = {"ruling", "tribunal", "hearing"}
+
+    generic_activity_words = set(kind_map) | {"court", "courts", "activity", "activities", "allegation", "allegations"}
+    narrow_tokens = [tok for tok in tokens if tok not in generic_activity_words]
+
+    matched: list[tuple[int, date, datetime, ActivityEvent]] = []
+    for ev in activities:
+        if ev.official_id not in verified_officials:
+            continue
+        off = verified_officials[ev.official_id]
+        inst = insts.get(ev.institution_id) if ev.institution_id is not None else None
+        haystack = f"{ev.title} {ev.summary or ''} {off.name} {inst.name if inst else ''}".lower()
+
+        if requested_kinds and ev.kind not in requested_kinds and "court" not in haystack:
+            continue
+        if "allegation" in ql and ev.status != "allegation" and "allegation" not in haystack:
+            continue
+        if narrow_tokens and not any(tok in haystack for tok in narrow_tokens):
+            continue
+
+        score = sum(1 for tok in narrow_tokens if tok in haystack)
+        sort_d = ev.event_date or (_aware_utc(ev.created_at).date() if ev.created_at else date.min)
+        sort_dt = _aware_utc(ev.created_at) or datetime.min.replace(tzinfo=timezone.utc)
+        matched.append((score, sort_d, sort_dt, ev))
+
+    matched.sort(key=lambda item: (-item[0], -item[1].toordinal(), -item[2].timestamp(), -(item[3].id or 0)))
+
+    facts: list[dict[str, Any]] = []
+    citation_pairs: list[tuple[str | None, str | None]] = []
+    for _, _, _, ev in matched[:limit]:
+        off = verified_officials[ev.official_id]
+        inst = insts.get(ev.institution_id) if ev.institution_id is not None else None
+        date_str = ev.event_date.isoformat() if ev.event_date else "Date unrecorded"
+        detail_parts = [f"{ev.kind.title()} ({ev.status})", date_str]
+        if inst:
+            detail_parts.append(inst.name)
+        if ev.summary:
+            detail_parts.append(ev.summary)
+        if ev.status == "allegation":
+            detail_parts.append("Reported allegation/proceeding — not adjudicated guilt.")
+        facts.append(
+            {
+                "title": f"{ev.title} ({off.name})",
+                "detail": " · ".join(detail_parts),
+                "url": f"/officials/{off.slug}",
+                "source_name": ev.source_name,
+                "source_url": ev.source_url,
+                "badge": "allegation" if ev.status == "allegation" else f"{ev.kind} · {ev.status}",
+                "kind": ev.kind,
+                "status": ev.status,
+                "event_date": _iso_date(ev.event_date),
+            }
+        )
+        citation_pairs.append((ev.source_name, ev.source_url))
+
+    if facts:
+        answer = f"Found {len(matched)} verified civic activity record(s); showing {len(facts)}."
+    else:
+        answer = f"No verified bills, rulings, tribunals, probes, or hearings matched '{q}'."
+
+    return {
+        "query": q,
+        "intent": "civic_activities",
+        "answer": answer,
+        "facts": facts,
+        "citations": _dedupe_citations(citation_pairs),
+        "limitations": _ASK_LIMITATIONS_TEXT,
+    }
+
+
+def ask_gov_insights(
+    session: Session,
+    query: str,
+    *,
+    limit: int = 8,
+) -> dict[str, Any]:
+    """Answer civic questions deterministically using verified, source-attributed DB records only."""
+    q = (query or "").strip()
+    if not q:
+        return {
+            "query": "",
+            "intent": "empty",
+            "answer": (
+                "Enter a question about Nigerian public officeholders, succession timelines, "
+                "cross-institution careers, 774 LGAs, or verified bills and rulings."
+            ),
+            "facts": [],
+            "citations": [],
+            "sample_queries": list(SAMPLE_ASK_QUERIES),
+            "limitations": _ASK_LIMITATIONS_TEXT,
+        }
+
+    safe_limit = max(1, int(limit))
+    ql = q.lower()
+    intent, facets = _classify_intent(ql)
+
+    verified_officials = _verified_officials_map(session)
+    insts = {i.id: i for i in session.exec(select(Institution)) if i.id is not None}
+    regions = {r.id: r for r in session.exec(select(AdminRegion)) if r.id is not None}
+    seats = list(session.exec(select(OfficeSeat)))
+    positions = (
+        list(session.exec(select(Position).where(Position.official_id.in_(list(verified_officials)))))
+        if verified_officials
+        else []
+    )
+    positions_by_official: dict[int, list[Position]] = defaultdict(list)
+    for pos in positions:
+        positions_by_official[pos.official_id].append(pos)
+
+    if intent == "cross_institution_overlap":
+        return _answer_cross_institution(
+            q, ql, facets, verified_officials, positions_by_official, insts, regions, safe_limit
+        )
+
+    if intent == "lga_and_seats":
+        return _answer_lga_and_seats(
+            session, q, ql, verified_officials, positions, insts, regions, seats, safe_limit
+        )
+
+    activities = (
+        list(session.exec(select(ActivityEvent).where(ActivityEvent.official_id.in_(list(verified_officials)))))
+        if verified_officials
+        else []
+    )
+
+    if intent == "civic_activities":
+        return _answer_civic_activities(q, ql, verified_officials, insts, activities, safe_limit)
+
+    if intent == "officeholder_timeline":
+        return _answer_officeholder_timeline(
+            q, ql, verified_officials, positions, positions_by_official, insts, regions, seats, activities, safe_limit
+        )
+
+    facts, citation_pairs = _general_lookup_facts(
+        q, ql, verified_officials, positions_by_official, insts, seats, activities, safe_limit
+    )
+    answer = (
+        f"Found {len(facts)} verified record(s) matching '{q}'."
+        if facts
+        else f"No verified records in Gov Insights matched '{q}'."
+    )
+    return {
+        "query": q,
+        "intent": "general_lookup",
+        "answer": answer,
+        "facts": facts,
+        "citations": _dedupe_citations(citation_pairs),
+        "limitations": _ASK_LIMITATIONS_TEXT,
+    }

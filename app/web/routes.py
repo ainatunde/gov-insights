@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 
 from app.alerts.service import subscribe_official
 from app.analytics.coverage import national_coverage_report
+from app.analytics.intelligence import ask_gov_insights, weekly_governance_changes
 from app.analytics.velocity import trending_officials
 from app.auth.entitlements import (
     PRO_COOKIE_NAME,
@@ -1329,6 +1330,28 @@ def seats_explorer(
             "vacancies": vacancies,
             "seats": seats,
             "selected_seat": selected_seat,
+        },
+    )
+
+
+@router.get("/ask", response_class=HTMLResponse)
+def ask_page(
+    request: Request,
+    q: str = Query(default=""),
+    limit: int = Query(default=8, ge=1, le=30),
+    session: Session = Depends(get_session),
+):
+    result = ask_gov_insights(session, q, limit=limit)
+    changes = weekly_governance_changes(session, days=7)
+    return templates.TemplateResponse(
+        request,
+        "ask.html",
+        {
+            "title": "Ask Gov Insights & Weekly Intelligence — Gov Insights",
+            "active_nav": "ask",
+            "q": q,
+            "result": result,
+            "changes": changes,
         },
     )
 
