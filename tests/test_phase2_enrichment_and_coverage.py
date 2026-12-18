@@ -593,13 +593,14 @@ def test_phase2_api_and_admin_coverage_routes(
     )
     assert unauth_inec.status_code == 401
 
-    # 3. Authenticate via /admin/login cookie (and verify X-API-Key also works)
+    # 3. Authenticate via /admin/login cookie over HTTPS (Secure cookie requires https) and verify X-API-Key
     key_get = client.get("/admin/coverage", headers={"X-API-Key": "phase2-secret-key"})
     assert key_get.status_code == 200
 
+    client.base_url = "https://testserver"
     login_resp = client.post(
         "/admin/login",
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "https://testserver"},
         data={"api_key": "phase2-secret-key"},
         follow_redirects=False,
     )
@@ -622,7 +623,7 @@ def test_phase2_api_and_admin_coverage_routes(
     )
     import_resp = client.post(
         "/admin/import/inec",
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "https://testserver"},
         data={
             "csv_text": csv_text,
             "source_name": "INEC Official List",
@@ -640,7 +641,7 @@ def test_phase2_api_and_admin_coverage_routes(
     # 6. Authenticated POST /admin/jobs/run-enrichment runs and redirects cleanly
     enrich_resp = client.post(
         "/admin/jobs/run-enrichment",
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "https://testserver"},
         data={"limit": "10"},
         follow_redirects=False,
     )

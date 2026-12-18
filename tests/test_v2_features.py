@@ -80,6 +80,7 @@ def test_admin_browser_login_and_logout(
     monkeypatch.setenv("DEBUG", "false")
     monkeypatch.setenv("ADMIN_API_KEY", "secret-123")
     get_settings.cache_clear()
+    client.base_url = "https://testserver"
 
     redirect_resp = client.get("/admin", headers={"Accept": "text/html"}, follow_redirects=False)
     assert redirect_resp.status_code == 303
@@ -88,7 +89,7 @@ def test_admin_browser_login_and_logout(
     wrong_resp = client.post(
         "/admin/login",
         data={"api_key": "wrong-key"},
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "https://testserver"},
         follow_redirects=False,
     )
     assert wrong_resp.status_code == 401
@@ -96,7 +97,7 @@ def test_admin_browser_login_and_logout(
     login_resp = client.post(
         "/admin/login",
         data={"api_key": "secret-123"},
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "https://testserver"},
         follow_redirects=False,
     )
     assert login_resp.status_code == 303
@@ -109,7 +110,7 @@ def test_admin_browser_login_and_logout(
 
     logout_resp = client.post(
         "/admin/logout",
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "https://testserver"},
         follow_redirects=False,
     )
     assert logout_resp.status_code == 303

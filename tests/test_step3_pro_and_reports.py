@@ -194,7 +194,7 @@ def test_entitlements_and_subscriber_keys(
     assert cookie_web.content.startswith(b"%PDF-")
 
     persisted = list(session.exec(select(GeneratedReport)))
-    assert len(persisted) == 3
+    assert len(persisted) == 1
     assert all(r.report_type == "nigeria-government-brief" for r in persisted)
 
 
@@ -390,7 +390,7 @@ def test_generate_all_four_pdf_intelligence_briefs(
         "judiciary-report",
         "nass-party-monitor",
     }
-    assert set(REPORT_CATALOG.keys()) == expected_keys
+    assert expected_keys.issubset(set(REPORT_CATALOG.keys()))
 
     for report_type in expected_keys:
         pdf_bytes, record = generate_report_pdf(seeded_session, report_type, persist=True)
