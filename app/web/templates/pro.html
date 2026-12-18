@@ -1,0 +1,297 @@
+{% extends "base.html" %}
+
+{% block title %}Gov Insights Pro — Institutional Intelligence{% endblock %}
+
+{% block content %}
+{% set tier_val = (current_tier|default('free'))|lower %}
+{% set catalog_map = catalog|default({}) %}
+{% set report_list = recent_reports|default([]) %}
+{% set org_type_options = org_types|default(['media', 'law_firm', 'bank_investor', 'diplomatic', 'ngo', 'government', 'university', 'consulting', 'other']) %}
+
+<!-- Page Header & Active Tier Banner -->
+<div class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs">
+  <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+    <div class="max-w-2xl">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+          Gov Insights Pro
+        </span>
+        <span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold uppercase {{ 'border-emerald-300 bg-emerald-50 text-emerald-800' if tier_val in ['pro', 'enterprise'] else 'border-slate-200 bg-slate-50 text-slate-700' }}">
+          <span class="h-1.5 w-1.5 rounded-full {{ 'bg-emerald-600' if tier_val in ['pro', 'enterprise'] else 'bg-slate-400' }}"></span>
+          Active Tier: {{ tier_val }}
+        </span>
+      </div>
+      <h1 class="mt-3 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+        Institutional Intelligence Briefs &amp; PDF Dossiers
+      </h1>
+      <p class="mt-2 text-sm text-slate-600">
+        Source-attributed briefings on Nigerian office moves, judicial retirement horizons, 774 LGA governance changes, and cross-institution networks for newsrooms, law firms, banks, and diplomatic missions.
+      </p>
+    </div>
+
+    <!-- Subscriber Key Sign-In / Active Session -->
+    <div class="w-full lg:w-96 shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
+      {% if subscriber %}
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <p class="text-[11px] font-semibold uppercase tracking-wider text-emerald-700">Signed In Subscriber</p>
+          <p class="mt-1 text-sm font-bold text-slate-900">{{ subscriber.org_name }}</p>
+          <p class="mt-0.5 text-xs text-slate-600">
+            {{ subscriber.org_type | replace('_', ' ') | title }}
+            <span class="mx-1 text-slate-300">·</span>
+            <span class="font-semibold uppercase text-emerald-800">{{ subscriber.plan_tier }}</span>
+          </p>
+          <p class="mt-1 font-mono text-[11px] text-slate-500">Key: {{ subscriber.key_prefix }}...</p>
+        </div>
+        <form action="/pro/signout" method="post">
+          <button type="submit" class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors">
+            Sign Out
+          </button>
+        </form>
+      </div>
+      {% else %}
+      <h2 class="text-sm font-bold text-slate-900">Subscriber Key Sign-In</h2>
+      <p class="mt-0.5 text-xs text-slate-600">Enter your institutional <code class="font-mono text-slate-800">gi_pro_...</code> or <code class="font-mono text-slate-800">gi_enterprise_...</code> key to unlock PDF briefs.</p>
+      <form action="/pro/signin" method="post" class="mt-3 space-y-2.5">
+        <div>
+          <label for="subscriber-key-input" class="sr-only">Subscriber Key</label>
+          <input
+            id="subscriber-key-input"
+            name="subscriber_key"
+            type="password"
+            required
+            autocomplete="off"
+            placeholder="gi_pro_..."
+            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+        <button type="submit" class="w-full rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Unlock Pro Briefs
+        </button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if signin_error %}
+  <div class="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-medium text-rose-900" role="alert">
+    {{ signin_error }}
+  </div>
+  {% endif %}
+
+  {% if inquiry_saved %}
+  <div class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-medium text-emerald-900" role="status">
+    Institutional subscription request recorded. Our editorial &amp; partnerships team will follow up via email.
+  </div>
+  {% endif %}
+</div>
+
+<!-- 4 Gov Insights Pro Intelligence Briefs -->
+<section class="mt-8" aria-label="Gov Insights Pro Intelligence Briefs">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+    <div>
+      <h2 class="text-lg sm:text-xl font-bold tracking-tight text-slate-900">Gov Insights Pro Intelligence Briefs</h2>
+      <p class="text-xs text-slate-600">Evidence-linked executive PDF editions compiled from verified officials, court benches, and gazette moves.</p>
+    </div>
+    <span class="self-start sm:self-auto rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 shadow-xs">
+      {{ catalog_map|length }} edition{{ '' if catalog_map|length == 1 else 's' }}
+    </span>
+  </div>
+
+  <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-5">
+    {% for key, meta in catalog_map.items() %}
+      {% set req_tier = (meta.min_tier|default(meta.required_tier|default(meta.tier|default('pro'))))|lower %}
+      {% set is_unlocked = (tier_val == 'enterprise') or (tier_val == 'pro' and req_tier != 'enterprise') or (req_tier == 'free') %}
+      {% set audiences = meta.audience|default(meta.audiences|default([])) %}
+      <article class="rounded-xl border {{ 'border-emerald-200' if is_unlocked else 'border-slate-200' }} bg-white p-5 sm:p-6 shadow-xs flex flex-col justify-between">
+        <div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-800">
+              {{ meta.cadence|default('Periodic') }}
+            </span>
+            {% if is_unlocked %}
+            <span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>
+              Unlocked by {{ tier_val | title }}
+            </span>
+            {% else %}
+            <span class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+              Requires {{ req_tier | title }} Key
+            </span>
+            {% endif %}
+          </div>
+
+          <h3 class="mt-3 text-base sm:text-lg font-bold text-slate-900">
+            {{ meta.title|default(key | replace('_', ' ') | title) }}
+          </h3>
+          {% if meta.description is defined and meta.description %}
+          <p class="mt-1.5 text-xs sm:text-sm text-slate-600">{{ meta.description }}</p>
+          {% elif meta.summary is defined and meta.summary %}
+          <p class="mt-1.5 text-xs sm:text-sm text-slate-600">{{ meta.summary }}</p>
+          {% endif %}
+
+          {% if audiences %}
+          <div class="mt-3 flex flex-wrap items-center gap-1.5">
+            {% if audiences is string %}
+              <span class="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">{{ audiences }}</span>
+            {% else %}
+              {% for aud in audiences %}
+              <span class="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">{{ aud }}</span>
+              {% endfor %}
+            {% endif %}
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
+          <span class="font-mono text-[11px] text-slate-400">{{ key }}</span>
+          <a
+            href="/pro/reports/{{ key }}.pdf"
+            class="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors {{ 'bg-emerald-700 text-white hover:bg-emerald-800' if is_unlocked else 'border border-slate-300 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:text-emerald-800' }}"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path d="M10.75 2.75a.75.75 0 00-1.5 0v8.614L6.295 8.235a.75.75 0 10-1.09 1.03l4.25 4.5a.75.75 0 001.09 0l4.25-4.5a.75.75 0 00-1.09-1.03l-2.955 3.129V2.75z" />
+              <path d="M3.5 12.75a.75.75 0 00-1.5 0v2.5A2.75 2.75 0 004.75 18h10.5A2.75 2.75 0 0018 15.25v-2.5a.75.75 0 00-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5z" />
+            </svg>
+            Download PDF
+          </a>
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+</section>
+
+<!-- Archived Recently Generated Reports & Institutional Inquiry -->
+<div class="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Recently Generated Reports -->
+  <section class="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Recently Generated Reports">
+    <div class="flex items-center justify-between gap-2">
+      <div>
+        <h2 class="text-base sm:text-lg font-bold text-slate-900">Recently Generated Reports</h2>
+        <p class="text-xs text-slate-600">Archived intelligence brief snapshots generated by Gov Insights Pro.</p>
+      </div>
+      <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+        {{ report_list|length }}
+      </span>
+    </div>
+
+    {% if report_list %}
+    <div class="mt-4 overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-xs">
+        <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wider text-slate-600">
+          <tr>
+            <th class="px-3 py-2.5">Report</th>
+            <th class="px-3 py-2.5">Period</th>
+            <th class="px-3 py-2.5 text-right">Size</th>
+            <th class="px-3 py-2.5 text-right">Generated</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for report in report_list %}
+          <tr class="hover:bg-slate-50/80 transition-colors">
+            <td class="px-3 py-2.5 font-semibold text-slate-900">
+              {% if report.report_type %}
+              <a href="/pro/reports/{{ report.report_type }}.pdf" class="hover:text-emerald-700 hover:underline">{{ report.title }}</a>
+              {% else %}
+              {{ report.title }}
+              {% endif %}
+            </td>
+            <td class="px-3 py-2.5 text-slate-600">{{ report.period_label }}</td>
+            <td class="px-3 py-2.5 text-right tabular-nums text-slate-600">
+              {% set sz = (report.bytes_size|default(0))|int %}
+              {% if sz >= 1024 %}
+                {{ (sz / 1024)|round(1) }} KB
+              {% else %}
+                {{ sz }} B
+              {% endif %}
+            </td>
+            <td class="px-3 py-2.5 text-right tabular-nums text-slate-500">
+              {{ report.created_at.strftime('%d %b %Y') if report.created_at and report.created_at.strftime is defined else report.created_at }}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-600">
+      No archived PDF editions have been generated yet. Download any edition above to generate the latest issue.
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- Request Institutional Subscription -->
+  <section class="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Request Institutional Subscription">
+    <h2 class="text-base sm:text-lg font-bold text-slate-900">Request Institutional Subscription</h2>
+    <p class="mt-1 text-xs text-slate-600">
+      Need multi-seat PDF briefs, daily executive alerts, or bulk API keys for your organisation? Submit an inquiry below.
+    </p>
+    <form action="/pro/inquiry" method="post" class="mt-4 space-y-3">
+      <div>
+        <label for="inq-org-name" class="block text-xs font-semibold text-slate-700 mb-1">Organisation Name</label>
+        <input
+          id="inq-org-name"
+          name="org_name"
+          type="text"
+          required
+          placeholder="e.g. Lagos Policy Review / Zenith Capital"
+          class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        />
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label for="inq-org-type" class="block text-xs font-semibold text-slate-700 mb-1">Organisation Type</label>
+          <select
+            id="inq-org-type"
+            name="org_type"
+            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          >
+            {% for ot in org_type_options %}
+            <option value="{{ ot }}">{{ ot | replace('_', ' ') | title }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label for="inq-contact-name" class="block text-xs font-semibold text-slate-700 mb-1">Contact Name</label>
+          <input
+            id="inq-contact-name"
+            name="contact_name"
+            type="text"
+            required
+            placeholder="e.g. Adaobi Nwosu"
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+      </div>
+
+      <div>
+        <label for="inq-email" class="block text-xs font-semibold text-slate-700 mb-1">Work Email</label>
+        <input
+          id="inq-email"
+          name="email"
+          type="email"
+          required
+          placeholder="intelligence@organisation.ng"
+          class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        />
+      </div>
+
+      <div>
+        <label for="inq-needs" class="block text-xs font-semibold text-slate-700 mb-1">Coverage &amp; Seat Requirements</label>
+        <textarea
+          id="inq-needs"
+          name="needs"
+          rows="3"
+          placeholder="Specify judicial tracking, cabinet turnover briefs, LGA alerts, or bulk API volume..."
+          class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        ></textarea>
+      </div>
+
+      <button type="submit" class="w-full rounded-lg bg-emerald-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Submit Institutional Inquiry
+      </button>
+    </form>
+  </section>
+</div>
+{% endblock %}

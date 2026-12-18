@@ -3,6 +3,16 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     shm_size: 256m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${DB_SHARED_BUFFERS:-512MB}
+      - -c
+      - effective_cache_size=${DB_EFFECTIVE_CACHE_SIZE:-1536MB}
+      - -c
+      - work_mem=${DB_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=${DB_MAINTENANCE_WORK_MEM:-128MB}
     environment:
       POSTGRES_USER: govinsights
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
@@ -28,7 +38,7 @@ services:
   redis-cache:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["redis-server", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru", "--save", "300 100 900 1", "--appendonly", "no", "--dir", "/data"]
     volumes: ["redis_cache_data:/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

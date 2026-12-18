@@ -51,15 +51,17 @@
 
         <!-- Desktop Navigation -->
         {% set nav = active_nav|default('') %}
-        <nav class="hidden lg:flex items-center gap-1" aria-label="Primary">
-          <a href="/" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'home' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Home</a>
-          <a href="/officials" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'officials' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Officials</a>
-          <a href="/judiciary" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'judiciary' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Judiciary</a>
-          <a href="/local-governments" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'lgas' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">774 LGAs</a>
-          <a href="/institutions" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'institutions' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Institutions</a>
-          <a href="/moves" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'moves' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Moves</a>
-          <a href="/connections" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'connections' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Connections</a>
-          <a href="/admin" class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'admin' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Admin</a>
+        <nav class="hidden lg:flex items-center gap-0.5" aria-label="Primary">
+          <a href="/" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'home' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Home</a>
+          <a href="/officials" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'officials' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Officials</a>
+          <a href="/judiciary" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'judiciary' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Judiciary</a>
+          <a href="/local-governments" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'lgas' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">774 LGAs</a>
+          <a href="/institutions" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'institutions' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Institutions</a>
+          <a href="/seats" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'seats' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Seats</a>
+          <a href="/moves" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'moves' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Moves</a>
+          <a href="/connections" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'connections' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Connections</a>
+          <a href="/pro" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'pro' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Pro</a>
+          <a href="/admin" class="px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors {{ 'bg-emerald-50 text-emerald-800' if nav == 'admin' else 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}">Admin</a>
         </nav>
 
         <!-- Header Search -->
@@ -86,7 +88,9 @@
       <!-- Tablet / Secondary Horizontal Links -->
       <div class="flex lg:hidden items-center gap-1 overflow-x-auto pb-2.5 pt-0.5 text-xs font-medium border-t border-slate-100">
         <a href="/institutions" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'institutions' else 'text-slate-600 hover:bg-slate-100' }}">Institutions</a>
+        <a href="/seats" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'seats' else 'text-slate-600 hover:bg-slate-100' }}">Seats</a>
         <a href="/moves" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'moves' else 'text-slate-600 hover:bg-slate-100' }}">Moves &amp; Gazette</a>
+        <a href="/pro" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'pro' else 'text-slate-600 hover:bg-slate-100' }}">Pro</a>
         <a href="/admin" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'admin' else 'text-slate-600 hover:bg-slate-100' }}">Admin</a>
       </div>
     </div>

@@ -1,0 +1,355 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar, temporal_badge %}
+
+{% block title %}Seats &amp; Succession Explorer{% endblock %}
+
+{% block content %}
+{% set seat_list = seats|default([]) %}
+{% set vacancy_list = vacancies|default([]) %}
+{% set filled_count = (seat_list|length) - (vacancy_list|length) %}
+
+<div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+  <div>
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+      Canonical Seat Ledger
+    </span>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Seats &amp; Succession Timelines</h1>
+    <p class="mt-1 text-sm text-slate-600">
+      Track constitutional offices, open vacancies, acting appointments, tenure durations, and historical predecessor-to-successor chains.
+    </p>
+  </div>
+  <div class="flex items-center gap-2 self-start sm:self-auto">
+    <a href="/moves" class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-700 transition-colors shadow-xs">
+      Office Moves &rarr;
+    </a>
+  </div>
+</div>
+
+<!-- KPI Strip -->
+<section class="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4" aria-label="Seat metrics">
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">Tracked Seats</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ seat_list|length }}</p>
+    <p class="mt-1 text-xs text-slate-600">Canonical offices with verified holder histories</p>
+  </div>
+  <div class="rounded-xl border border-amber-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <p class="text-xs font-semibold uppercase tracking-wider text-amber-800">Open Vacancies</p>
+      {% if vacancy_list|length > 0 %}
+      <span class="inline-flex h-2 w-2 rounded-full bg-amber-500" aria-hidden="true"></span>
+      {% endif %}
+    </div>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ vacancy_list|length }}</p>
+    <p class="mt-1 text-xs text-slate-600">Tracked seats with prior holders and no confirmed incumbent</p>
+  </div>
+  <div class="rounded-xl border border-emerald-200 bg-white p-5 shadow-xs">
+    <p class="text-xs font-semibold uppercase tracking-wider text-emerald-800">Filled Seats</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ filled_count if filled_count >= 0 else 0 }}</p>
+    <p class="mt-1 text-xs text-slate-600">Canonical offices with an active confirmed officeholder</p>
+  </div>
+</section>
+
+<!-- Selected Seat Succession Timeline (when ?seat=... is active) -->
+{% if selected_seat %}
+<section class="mt-6 rounded-xl border border-emerald-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Selected seat succession timeline">
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+    <div>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-700">{{ selected_seat.seat_slug }}</span>
+        {% if selected_seat.is_vacant %}
+        <span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+          <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Vacant
+        </span>
+        {% else %}
+        <span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+          <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>Occupied
+        </span>
+        {% endif %}
+      </div>
+      <h2 class="mt-2 text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+        Succession Timeline: {{ selected_seat.seat_slug | replace('-', ' ') | replace('_', ' ') | title }}
+      </h2>
+      {% if selected_seat.institution %}
+      <p class="mt-0.5 text-xs text-slate-600">
+        Institution:
+        <a href="/institutions/{{ selected_seat.institution.slug }}" class="font-semibold text-emerald-700 hover:underline">
+          {{ selected_seat.institution.name }}
+        </a>
+      </p>
+      {% endif %}
+    </div>
+    <a href="/seats" class="self-start sm:self-auto rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors">
+      &larr; All Seats
+    </a>
+  </div>
+
+  {% if selected_seat.holders %}
+  <ol class="mt-5 relative border-l-2 border-emerald-200 ml-3 space-y-5">
+    {% for h in selected_seat.holders %}
+      {% set pos = h.position %}
+      {% set off = h.official %}
+      {% set inst = h.institution %}
+      <li class="pl-6 relative">
+        <span class="absolute -left-[9px] top-1.5 flex h-4 w-4 items-center justify-center rounded-full border-2 border-white {{ 'bg-emerald-700' if loop.last and not selected_seat.is_vacant else 'bg-slate-300' }}"></span>
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div class="flex items-start gap-3 min-w-0">
+              {{ avatar(off, 'sm') }}
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500 tabular-nums">#{{ loop.index }}</span>
+                  <a href="/officials/{{ off.slug }}" class="text-sm sm:text-base font-bold text-slate-900 hover:text-emerald-700">
+                    {{ off.name }}
+                  </a>
+                  {% if h.is_acting %}
+                  <span class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                    Acting
+                  </span>
+                  {% endif %}
+                  {{ temporal_badge(pos.temporal_status) }}
+                </div>
+                <p class="mt-0.5 text-xs font-medium text-slate-700">
+                  {{ pos.title }}
+                  {% if inst %}
+                    · <a href="/institutions/{{ inst.slug }}" class="text-emerald-700 hover:underline">{{ inst.name }}</a>
+                  {% endif %}
+                </p>
+                <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 tabular-nums">
+                  <span>
+                    {{ pos.started_on if pos.started_on else 'Unknown start' }}
+                    &rarr;
+                    {{ pos.ended_on if pos.ended_on else ('Present' if pos.temporal_status == 'current' else 'Unknown end') }}
+                  </span>
+                  {% if h.tenure_days is not none %}
+                  <span class="rounded bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                    {{ h.tenure_days }} days
+                  </span>
+                  {% endif %}
+                  {% if pos.source_name %}
+                  <span>
+                    Source:
+                    {% if pos.source_url %}
+                    <a href="{{ pos.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ pos.source_name }} &nearr;</a>
+                    {% else %}
+                    {{ pos.source_name }}
+                    {% endif %}
+                  </span>
+                  {% endif %}
+                </div>
+              </div>
+            </div>
+            <div class="text-[11px] text-slate-500 shrink-0">
+              {% if not loop.first %}
+                <span class="block">Predecessor: <strong class="text-slate-700">{{ selected_seat.holders[loop.index0 - 1].official.name }}</strong></span>
+              {% endif %}
+              {% if not loop.last %}
+                <span class="block">Successor: <strong class="text-slate-700">{{ selected_seat.holders[loop.index0 + 1].official.name }}</strong></span>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+      </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <div class="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-600">
+    No recorded position holders found for seat <span class="font-mono font-semibold">{{ selected_seat.seat_slug }}</span>.
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+<!-- Open Vacancies Section -->
+<section class="mt-8" aria-label="Open Vacancies">
+  <div class="flex items-center justify-between gap-2">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Open Vacancies</h2>
+      <p class="text-xs text-slate-600">Canonical seats where the last confirmed holder has exited and no current incumbent is recorded.</p>
+    </div>
+    <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-800">
+      {{ vacancy_list|length }} open
+    </span>
+  </div>
+
+  {% if vacancy_list %}
+  <div class="mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+    {% for v in vacancy_list %}
+    <article class="rounded-xl border border-amber-200 bg-white p-5 shadow-xs flex flex-col justify-between">
+      <div>
+        <div class="flex items-start justify-between gap-2">
+          <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+            Vacant Seat
+          </span>
+          <span class="font-mono text-[11px] text-slate-400 truncate max-w-[160px]" title="{{ v.seat_slug }}">{{ v.seat_slug }}</span>
+        </div>
+        <h3 class="mt-3 text-base font-bold text-slate-900">{{ v.title or (v.seat_slug | replace('-', ' ') | title) }}</h3>
+        {% if v.institution %}
+        <p class="mt-1 text-xs font-medium text-emerald-700">
+          <a href="/institutions/{{ v.institution.slug }}" class="hover:underline">{{ v.institution.name }}</a>
+        </p>
+        {% endif %}
+
+        {% if v.last_holder %}
+        <div class="mt-3 flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+          {{ avatar(v.last_holder, 'xs') }}
+          <div class="min-w-0">
+            <p class="text-[11px] text-slate-500">Last holder</p>
+            <a href="/officials/{{ v.last_holder.slug }}" class="block truncate text-xs font-semibold text-slate-900 hover:text-emerald-700">
+              {{ v.last_holder.name }}
+            </a>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+
+      <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+        <span class="text-slate-500 tabular-nums">
+          {% if v.vacated_on %}Vacated {{ v.vacated_on }}{% else %}Exit date unrecorded{% endif %}
+        </span>
+        <a href="/seats?seat={{ v.seat_slug }}" class="font-semibold text-emerald-700 hover:text-emerald-800 hover:underline">
+          Inspect timeline &rarr;
+        </a>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="mt-4 rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center shadow-xs">
+    <p class="text-sm font-medium text-slate-700">No open vacancies detected across tracked canonical seats.</p>
+    <p class="mt-1 text-xs text-slate-500">All tracked seats currently show an active confirmed officeholder.</p>
+  </div>
+  {% endif %}
+</section>
+
+<!-- Canonical Seats & Succession Timelines -->
+<section class="mt-8" aria-label="Canonical Seats & Succession Timelines">
+  <div class="flex items-center justify-between gap-2">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Canonical Seats &amp; Succession Timelines</h2>
+      <p class="text-xs text-slate-600">Select any seat to view its complete predecessor and successor chain.</p>
+    </div>
+    <span class="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {{ seat_list|length }} seats
+    </span>
+  </div>
+
+  {% if seat_list %}
+  <div class="mt-4 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+    <table class="min-w-full divide-y divide-slate-200 text-sm">
+      <thead class="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">
+        <tr>
+          <th class="px-4 py-3">Seat &amp; Institution</th>
+          <th class="px-4 py-3">Status</th>
+          <th class="px-4 py-3">Current Holder</th>
+          <th class="px-4 py-3">Succession Chain (Predecessors &rarr; Successors)</th>
+          <th class="px-4 py-3 text-right">Timeline</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        {% for s in seat_list %}
+          {% set is_selected = selected_seat and selected_seat.seat_slug == s.seat_slug %}
+          {% set ch = s.current_holder %}
+          {% if ch is mapping and ch.official is defined %}
+            {% set ch_official = ch.official %}
+            {% set ch_acting = ch.is_acting|default(false) %}
+          {% else %}
+            {% set ch_official = ch %}
+            {% set ch_acting = false %}
+          {% endif %}
+          <tr class="{{ 'bg-emerald-50/40' if is_selected else 'hover:bg-slate-50/80' }} transition-colors align-top">
+            <td class="px-4 py-3.5">
+              <a href="/seats?seat={{ s.seat_slug }}" class="font-bold text-slate-900 hover:text-emerald-700">
+                {{ s.seat_slug | replace('-', ' ') | replace('_', ' ') | title }}
+              </a>
+              <p class="mt-0.5 font-mono text-[11px] text-slate-400">{{ s.seat_slug }}</p>
+              {% if s.institution %}
+              <p class="mt-1 text-xs text-slate-600">
+                <a href="/institutions/{{ s.institution.slug }}" class="hover:text-emerald-700 hover:underline">{{ s.institution.name }}</a>
+              </p>
+              {% endif %}
+            </td>
+
+            <td class="px-4 py-3.5 whitespace-nowrap">
+              {% if s.is_vacant %}
+              <span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Vacant
+              </span>
+              {% else %}
+              <span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+                <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>Occupied
+              </span>
+              {% endif %}
+              <p class="mt-1 text-[11px] tabular-nums text-slate-500">
+                {{ s.holder_count|default(s.holders|length) }} holder{{ '' if (s.holder_count|default(s.holders|length)) == 1 else 's' }}
+              </p>
+            </td>
+
+            <td class="px-4 py-3.5">
+              {% if ch_official %}
+              <div class="flex items-center gap-2.5">
+                {{ avatar(ch_official, 'xs') }}
+                <div>
+                  <a href="/officials/{{ ch_official.slug }}" class="text-xs font-semibold text-slate-900 hover:text-emerald-700">
+                    {{ ch_official.name }}
+                  </a>
+                  {% if ch_acting %}
+                  <span class="ml-1 inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                    Acting
+                  </span>
+                  {% endif %}
+                </div>
+              </div>
+              {% else %}
+              <span class="text-xs italic text-slate-400">No incumbent</span>
+              {% endif %}
+            </td>
+
+            <td class="px-4 py-3.5">
+              {% if s.holders %}
+              <ol class="flex flex-wrap items-center gap-1.5 text-xs">
+                {% for h in s.holders %}
+                  {% set h_off = h.official if h is mapping and h.official is defined else h %}
+                  {% set h_days = h.tenure_days if h is mapping and h.tenure_days is defined else none %}
+                  {% set h_acting = h.is_acting if h is mapping and h.is_acting is defined else false %}
+                  <li class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1">
+                    <span class="text-[10px] font-bold text-slate-400 tabular-nums">{{ loop.index }}.</span>
+                    {% if h_off and h_off.slug is defined %}
+                    <a href="/officials/{{ h_off.slug }}" class="font-medium text-slate-800 hover:text-emerald-700">{{ h_off.name }}</a>
+                    {% elif h_off %}
+                    <span class="font-medium text-slate-800">{{ h_off.name }}</span>
+                    {% endif %}
+                    {% if h_acting %}
+                    <span class="rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">Acting</span>
+                    {% endif %}
+                    {% if h_days is not none %}
+                    <span class="text-[10px] tabular-nums text-slate-500">({{ h_days }}d)</span>
+                    {% endif %}
+                  </li>
+                  {% if not loop.last %}
+                  <li class="text-slate-400" aria-hidden="true">&rarr;</li>
+                  {% endif %}
+                {% endfor %}
+              </ol>
+              {% else %}
+              <span class="text-xs text-slate-400">No recorded history</span>
+              {% endif %}
+            </td>
+
+            <td class="px-4 py-3.5 text-right whitespace-nowrap">
+              <a href="/seats?seat={{ s.seat_slug }}" class="inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors {{ 'border-emerald-700 bg-emerald-700 text-white' if is_selected else 'border-slate-200 bg-white text-emerald-700 hover:border-emerald-300 hover:bg-emerald-50' }}">
+                {{ 'Viewing' if is_selected else 'Timeline' }}
+              </a>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="mt-4 rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center shadow-xs">
+    <p class="text-sm font-medium text-slate-700">No canonical seats have been indexed yet.</p>
+    <p class="mt-1 text-xs text-slate-500">Positions tagged with a canonical <code class="font-mono text-slate-700">seat_slug</code> will appear here automatically.</p>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

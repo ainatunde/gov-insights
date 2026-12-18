@@ -416,3 +416,56 @@ class GkgArticleOfficial(SQLModel, table=True):
     article_id: int = Field(foreign_key="gkgarticle.id", index=True)
     official_id: int = Field(foreign_key="official.id", index=True)
     created_at: datetime = Field(default_factory=utcnow)
+
+
+ORG_TYPES = (
+    "media",
+    "law_firm",
+    "bank_investor",
+    "diplomatic",
+    "ngo",
+    "government",
+    "university",
+    "consulting",
+    "other",
+)
+
+
+class SubscriberKey(SQLModel, table=True):
+    """Gov Insights Pro / Enterprise institutional API & web subscriber key."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    org_name: str
+    org_type: str = Field(default="other", index=True)
+    email: str = Field(index=True)
+    key_hash: str = Field(index=True, unique=True)
+    key_prefix: str
+    plan_tier: str = Field(default="pro", index=True)
+    active: bool = Field(default=True, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class GeneratedReport(SQLModel, table=True):
+    """Metadata for generated Gov Insights Pro PDF intelligence briefs."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    report_type: str = Field(index=True)
+    period_label: str = Field(index=True)
+    title: str
+    file_path: str
+    bytes_size: int = 0
+    summary_json: str = Field(default="{}")
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class ProInquiry(SQLModel, table=True):
+    """Subscription inquiries for Gov Insights Pro."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    org_name: str
+    org_type: str = Field(default="other", index=True)
+    contact_name: str
+    email: str = Field(index=True)
+    needs: str = ""
+    status: str = Field(default="new", index=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)

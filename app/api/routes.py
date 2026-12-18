@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.analytics.velocity import trending_officials
+from app.auth.entitlements import Feature, require_entitlement
 from app.database import get_session
 from app.guardian.checks import run_all_checks
 from app.models import (
@@ -13,6 +15,7 @@ from app.models import (
     AdminRegion,
     CuratedItem,
     EducationRecord,
+    GeneratedReport,
     GkgArticle,
     GkgArticleOfficial,
     Institution,
@@ -24,6 +27,7 @@ from app.models import (
 from app.people.succession import seat_timeline, vacant_seats
 from app.people.temporal import current_clause
 from app.relationships.graph import ego_network, find_paths, shared_connections
+from app.reports.generator import REPORT_CATALOG, generate_report_pdf
 
 router = APIRouter(prefix="/api/v1", tags=["api"])
 
@@ -310,3 +314,29 @@ def api_search(q: str = Query(..., min_length=1), session: Session = Depends(get
         "regions": [r.model_dump() for r in regions],
         "totals": counts,
     }
+
+
+@router.get("/pro/reports")
+def api_pro_reports(session: Session = Depends(get_session)):
+    recent = list(session.exec(select(GeneratedReport).order_by(GeneratedReport.id.desc()).limit(20)))
+    return {
+        "catalog": REPORT_CATALOG,
+        "recent": [r.model_dump() for r in recent],
+    }
+
+
+@router.get("/pro/reports/{report_type}.pdf")
+def api_pro_report_pdf(
+    report_type: str,
+    period: str = Query(default=""),
+    _: object = Depends(require_entitlement(Feature.PRO_REPORTS_WEEKLY)),
+    session: Session = Depends(get_session),
+):
+    if report_type not in REPORT_CATALOG:
+        raise HTTPException(status_code=404, detail="Unknown report type")
+    pdf_bytes, _ = generate_report_pdf(session, report_type, period_label=period or None, persist=True)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="gov-insights-{report_type}.pdf"'},
+    )

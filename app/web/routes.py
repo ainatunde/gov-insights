@@ -17,6 +17,14 @@ from sqlmodel import Session, select
 
 from app.alerts.service import subscribe_official
 from app.analytics.velocity import trending_officials
+from app.auth.entitlements import (
+    PRO_COOKIE_NAME,
+    Feature,
+    create_subscriber_key,
+    hash_subscriber_key,
+    require_entitlement,
+    resolve_plan_tier,
+)
 from app.auth.service import ADMIN_COOKIE_NAME, require_admin, verify_admin_key
 from app.corrections.service import review_correction, submit_correction
 from app.curation.bulk_import import import_officials_csv
@@ -26,12 +34,14 @@ from app.database import get_session
 from app.guardian.checks import run_all_checks
 from app.media.store import file_for
 from app.models import (
+    ORG_TYPES,
     ActivityEvent,
     AdminRegion,
     Correction,
     CuratedItem,
     CuratedItemOfficial,
     EducationRecord,
+    GeneratedReport,
     GkgArticle,
     GkgArticleOfficial,
     Institution,
@@ -41,18 +51,22 @@ from app.models import (
     OperationalRun,
     PartyMembership,
     Position,
+    ProInquiry,
     Source,
+    SubscriberKey,
     utcnow,
 )
 from app.people.merge import MergeError, merge_officials
 from app.people.moves import MoveError, approve_move, reject_move
 from app.people.normalize import normalize_name, official_slug, strip_honorifics
-from app.people.succession import predecessors_and_successors
+from app.people.succession import predecessors_and_successors, seat_timeline, vacant_seats
 from app.people.temporal import current_clause, judicial_retirement_alerts, reconcile as reconcile_temporal
 from app.relationships.graph import ego_network, find_paths, shared_connections
 from app.relationships.inference import reconcile_relationships, relation_key
+from app.reports.generator import REPORT_CATALOG, generate_report_pdf
 from app.web.export import export_judiciary_csv, export_lgas_csv, export_officials_csv
 from app.web.ratelimit import rate_limit
+from app.web.sharedcache import bump_generation
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -856,6 +870,8 @@ def admin_console(
         list(session.exec(select(AdminRegion).where(AdminRegion.kind == "state"))),
         key=lambda r: r.name,
     )
+    pro_keys = list(session.exec(select(SubscriberKey).order_by(SubscriberKey.id.desc()).limit(30)))
+    pro_inquiries = list(session.exec(select(ProInquiry).order_by(ProInquiry.id.desc()).limit(30)))
 
     return templates.TemplateResponse(
         request,
@@ -872,6 +888,9 @@ def admin_console(
             "officials_list": officials_list,
             "institutions_list": institutions_list[:200],
             "states_list": states_list,
+            "pro_keys": pro_keys,
+            "pro_inquiries": pro_inquiries,
+            "org_types": ORG_TYPES,
             "action_message": msg or None,
         },
     )
@@ -939,6 +958,7 @@ def admin_add_official(
                 )
             )
     session.commit()
+    bump_generation()
     return RedirectResponse("/admin?msg=" + quote_plus(f"Saved official {off.name}"), status_code=303)
 
 
@@ -992,6 +1012,7 @@ def admin_add_relation(
             )
         )
     session.commit()
+    bump_generation()
     return RedirectResponse("/admin?msg=" + quote_plus(f"Saved relationship: {off_a.name} <-> {off_b.name}"), status_code=303)
 
 
@@ -1044,6 +1065,7 @@ def admin_merge_officials(
         return RedirectResponse("/admin?msg=" + quote_plus("Source or target official not found"), status_code=303)
     try:
         summary = merge_officials(session, src.id, tgt.id)
+        bump_generation()
         msg = f"Merged {src.name} into {tgt.name}: {json.dumps(summary)}"
     except MergeError as exc:
         msg = str(exc)
@@ -1066,6 +1088,7 @@ def admin_import_csv(
     )
     reconcile_temporal(session)
     reconcile_relationships(session)
+    bump_generation()
     return RedirectResponse("/admin?msg=" + quote_plus(f"CSV Import: {json.dumps(summary)}"), status_code=303)
 
 
@@ -1075,6 +1098,7 @@ def admin_approve_move(move_id: int, _: None = Depends(require_admin), session: 
         approve_move(session, move_id)
         reconcile_temporal(session)
         reconcile_relationships(session)
+        bump_generation()
         msg = f"Approved move #{move_id}"
     except MoveError as exc:
         msg = str(exc)
@@ -1134,7 +1158,177 @@ def admin_sync_wikidata(
 def admin_run_curation(_: None = Depends(require_admin), session: Session = Depends(get_session)):
     try:
         summary = run_all_curation(session)
+        bump_generation()
         msg = f"Curation cycle {summary.get('status', 'done')}"
     except Exception as exc:  # noqa: BLE001
         msg = f"Curation failed: {exc}"
     return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/pro/keys/create")
+def admin_create_pro_key(
+    org_name: str = Form(...),
+    org_type: str = Form(default="other"),
+    email: str = Form(...),
+    plan_tier: str = Form(default="pro"),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    row, raw_key = create_subscriber_key(
+        session,
+        org_name=org_name,
+        org_type=org_type,
+        email=email,
+        plan_tier=plan_tier,
+    )
+    msg = f"Created {row.plan_tier.upper()} key for {row.org_name}: {raw_key}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.get("/seats", response_class=HTMLResponse)
+def seats_explorer(
+    request: Request,
+    seat: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    vacancies = vacant_seats(session)
+    all_seat_slugs = sorted(
+        {
+            p.seat_slug
+            for p in session.exec(select(Position).where(Position.seat_slug.is_not(None)))
+            if p.seat_slug
+        }
+    )
+    seats = []
+    for slug in all_seat_slugs:
+        tl = seat_timeline(session, slug)
+        cur_holder = next(
+            (
+                h
+                for h in tl["holders"]
+                if h["position"].ended_on is None and h["position"].temporal_status == "current"
+            ),
+            None,
+        )
+        seats.append(
+            {
+                "seat_slug": slug,
+                "is_vacant": tl["is_vacant"],
+                "institution": tl["institution"],
+                "current_holder": cur_holder,
+                "holder_count": len(tl["holders"]),
+                "holders": tl["holders"],
+            }
+        )
+    selected_seat = seat_timeline(session, seat) if seat.strip() else None
+    if selected_seat and not selected_seat["holders"]:
+        selected_seat = None
+
+    return templates.TemplateResponse(
+        request,
+        "seats.html",
+        {
+            "title": "Seats, Vacancies & Succession — Gov Insights",
+            "active_nav": "seats",
+            "vacancies": vacancies,
+            "seats": seats,
+            "selected_seat": selected_seat,
+        },
+    )
+
+
+@router.get("/pro", response_class=HTMLResponse)
+def pro_hub(
+    request: Request,
+    inquiry_saved: int = Query(default=0),
+    signin_error: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    tier, subscriber = resolve_plan_tier(request, session)
+    recent_reports = list(session.exec(select(GeneratedReport).order_by(GeneratedReport.id.desc()).limit(15)))
+    return templates.TemplateResponse(
+        request,
+        "pro.html",
+        {
+            "title": "Gov Insights Pro — Institutional Intelligence Briefs",
+            "active_nav": "pro",
+            "current_tier": tier.value,
+            "subscriber": subscriber,
+            "catalog": REPORT_CATALOG,
+            "recent_reports": recent_reports,
+            "org_types": ORG_TYPES,
+            "inquiry_saved": bool(inquiry_saved),
+            "signin_error": signin_error or None,
+        },
+    )
+
+
+@router.post("/pro/signin")
+def pro_signin_post(
+    subscriber_key: str = Form(default=""),
+    session: Session = Depends(get_session),
+):
+    raw = subscriber_key.strip()
+    digest = hash_subscriber_key(raw)
+    sub = session.exec(
+        select(SubscriberKey).where(SubscriberKey.key_hash == digest, SubscriberKey.active == True)
+    ).first()
+    if not sub:
+        return RedirectResponse("/pro?signin_error=" + quote_plus("Invalid or inactive subscriber key."), status_code=303)
+    resp = RedirectResponse("/pro", status_code=303)
+    resp.set_cookie(
+        key=PRO_COOKIE_NAME,
+        value=raw,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@router.post("/pro/signout")
+def pro_signout_post():
+    resp = RedirectResponse("/pro", status_code=303)
+    resp.delete_cookie(PRO_COOKIE_NAME, path="/")
+    return resp
+
+
+@router.post("/pro/inquiry")
+def pro_inquiry_post(
+    org_name: str = Form(...),
+    org_type: str = Form(default="other"),
+    contact_name: str = Form(...),
+    email: str = Form(...),
+    needs: str = Form(default=""),
+    _: None = Depends(rate_limit("pro_inquiry")),
+    session: Session = Depends(get_session),
+):
+    session.add(
+        ProInquiry(
+            org_name=org_name.strip()[:160],
+            org_type=(org_type or "other").strip()[:40],
+            contact_name=contact_name.strip()[:120],
+            email=email.strip()[:160],
+            needs=needs.strip()[:1000],
+            status="new",
+        )
+    )
+    session.commit()
+    return RedirectResponse("/pro?inquiry_saved=1", status_code=303)
+
+
+@router.get("/pro/reports/{report_type}.pdf")
+def pro_download_report_pdf(
+    report_type: str,
+    period: str = Query(default=""),
+    _: object = Depends(require_entitlement(Feature.PRO_REPORTS_WEEKLY)),
+    session: Session = Depends(get_session),
+):
+    if report_type not in REPORT_CATALOG:
+        return Response(status_code=404)
+    pdf_bytes, _ = generate_report_pdf(session, report_type, period_label=period or None, persist=True)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="gov-insights-{report_type}.pdf"'},
+    )
