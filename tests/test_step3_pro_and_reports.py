@@ -603,7 +603,7 @@ def test_alembic_upgrade_head_creates_step3_tables(tmp_path: Path):
         text=True,
     )
     assert cur.returncode == 0, f"alembic current failed:\n{cur.stdout}\n{cur.stderr}"
-    assert "8c4e266069c7" in cur.stdout
+    assert "(head)" in cur.stdout
 
     chk = subprocess.run(
         [sys.executable, "-m", "alembic", "check"],
