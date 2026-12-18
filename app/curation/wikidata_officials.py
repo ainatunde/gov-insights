@@ -1,6 +1,7 @@
 """Wikidata SPARQL + entity parser for Nigerian executive, legislative, judicial, and LGA officials."""
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import re
@@ -16,6 +17,7 @@ from app.models import (
     Institution,
     Official,
     OfficialRelation,
+    PartyMembership,
     Position,
     utcnow,
 )
@@ -170,7 +172,35 @@ def parse_wikidata_entity(entity: dict[str, Any]) -> dict[str, Any]:
     death_year = _parse_wb_year(death_raw.get("time") if isinstance(death_raw, dict) else death_raw)
 
     _, birth_place = _extract_entity_ref(_first_claim_value(claims, "P19"))
-    _, party = _extract_entity_ref(_first_claim_value(claims, "P102"))
+    parties: list[dict[str, Any]] = []
+    for claim in claims.get("P102") or []:
+        val = _snak_value(claim.get("mainsnak"))
+        if val is None:
+            continue
+        party_qid, party_label = _extract_entity_ref(val)
+        if not party_label:
+            continue
+        start_vals = _qualifier_values(claim, "P580")
+        end_vals = _qualifier_values(claim, "P582")
+        started_on = (
+            _parse_wb_date(start_vals[0].get("time") if isinstance(start_vals[0], dict) else start_vals[0])
+            if start_vals
+            else None
+        )
+        ended_on = (
+            _parse_wb_date(end_vals[0].get("time") if isinstance(end_vals[0], dict) else end_vals[0])
+            if end_vals
+            else None
+        )
+        parties.append(
+            {
+                "qid": party_qid,
+                "name": party_label,
+                "started_on": started_on,
+                "ended_on": ended_on,
+            }
+        )
+    party = parties[0]["name"] if parties else ""
     portrait_raw = _first_claim_value(claims, "P18")
     portrait_filename = str(portrait_raw).strip() if portrait_raw else None
 
@@ -258,6 +288,7 @@ def parse_wikidata_entity(entity: dict[str, Any]) -> dict[str, Any]:
         "death_year": death_year,
         "birth_place": birth_place or None,
         "party": party or None,
+        "parties": parties,
         "portrait_filename": portrait_filename,
         "positions": positions,
         "educations": educations,
@@ -578,6 +609,56 @@ def upsert_wikidata_official(
                 )
             )
 
+    # Party memberships (P102)
+    party_entries = list(parsed.get("parties") or [])
+    if not party_entries and parsed.get("party"):
+        party_entries = [{"qid": None, "name": parsed["party"], "started_on": None, "ended_on": None}]
+    for party_data in party_entries:
+        if official.id is None:
+            continue
+        party_name = str(party_data.get("name") or "").strip()
+        if not party_name:
+            continue
+        p_slug = slugify(party_name)
+        started_on = party_data.get("started_on")
+        ended_on = party_data.get("ended_on")
+        dup_party = session.exec(
+            select(PartyMembership.id).where(
+                PartyMembership.official_id == official.id,
+                PartyMembership.party_slug == p_slug,
+                PartyMembership.started_on.is_(None) if started_on is None else PartyMembership.started_on == started_on,
+                PartyMembership.ended_on.is_(None) if ended_on is None else PartyMembership.ended_on == ended_on,
+            )
+        ).first()
+        if dup_party is None:
+            party_qid = party_data.get("qid")
+            party_inst: Institution | None = None
+            if party_qid:
+                party_inst = session.exec(select(Institution).where(Institution.wikidata_qid == party_qid)).first()
+            if party_inst is None:
+                party_inst = session.exec(
+                    select(Institution).where(Institution.kind == "political_party", Institution.slug == p_slug)
+                ).first()
+            if party_inst is None:
+                party_norm = normalize_name(party_name)
+                if party_norm:
+                    party_inst = session.exec(
+                        select(Institution).where(
+                            Institution.kind == "political_party", Institution.normalized_name == party_norm
+                        )
+                    ).first()
+            session.add(
+                PartyMembership(
+                    official_id=official.id,
+                    party_slug=p_slug,
+                    party_institution_id=party_inst.id if party_inst else None,
+                    started_on=started_on,
+                    ended_on=ended_on,
+                    source_name=WIKIDATA_SOURCE_NAME,
+                    source_url=source_url,
+                )
+            )
+
     # Family links (P22, P25, P26, P40, P3373)
     for fam in parsed.get("family_links") or []:
         if official.id is None:
@@ -664,3 +745,22 @@ def sync_wikidata_batch(
         if own_client and client is not None:
             client.close()
     return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Sync Nigerian officials from Wikidata.")
+    parser.add_argument("--limit", type=int, default=50, help="Maximum number of Wikidata QIDs to fetch")
+    parser.add_argument("--offset", type=int, default=0, help="SPARQL offset for pagination")
+    args = parser.parse_args(argv)
+
+    from app.database import engine, init_db
+
+    init_db()
+    with Session(engine) as session:
+        summary = sync_wikidata_batch(session, limit=args.limit, offset=args.offset)
+    print(json.dumps(summary))
+    return 0 if summary.get("status") == "ok" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

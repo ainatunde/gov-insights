@@ -10,9 +10,14 @@
     <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Nigeria's {{ total_lga_count|default(774) }} Local Government Areas</h1>
     <p class="mt-1 text-sm text-slate-600">Browse by geopolitical zone and state to inspect LGA councils, elected vs. caretaker leadership, and natives in public office.</p>
   </div>
-  <span class="inline-flex items-center self-start rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-emerald-800 shadow-xs">
-    {{ total_lga_count|default(774) }} LGAs Indexed
-  </span>
+  <div class="flex flex-wrap items-center gap-2 self-start">
+    <a href="/export/local-governments.csv" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-xs hover:border-emerald-300 hover:bg-emerald-50 transition-colors">
+      Export CSV
+    </a>
+    <span class="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-emerald-800 shadow-xs">
+      {{ total_lga_count|default(774) }} LGAs Indexed
+    </span>
+  </div>
 </div>
 
 <!-- Zone -> State Selector -->

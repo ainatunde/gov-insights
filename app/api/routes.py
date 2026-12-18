@@ -5,19 +5,24 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from app.analytics.velocity import trending_officials
 from app.database import get_session
 from app.guardian.checks import run_all_checks
 from app.models import (
+    ActivityEvent,
     AdminRegion,
     CuratedItem,
     EducationRecord,
+    GkgArticle,
+    GkgArticleOfficial,
     Institution,
     OfficeMove,
     Official,
+    PartyMembership,
     Position,
 )
 from app.people.temporal import current_clause
-from app.relationships.graph import ego_network, find_paths
+from app.relationships.graph import ego_network, find_paths, shared_connections
 
 router = APIRouter(prefix="/api/v1", tags=["api"])
 
@@ -26,6 +31,29 @@ router = APIRouter(prefix="/api/v1", tags=["api"])
 def api_health(session: Session = Depends(get_session)):
     report = run_all_checks(session)
     return {"status": "ok", "guardian": report}
+
+
+@router.get("/trending")
+def api_trending(
+    days: int = Query(default=7, ge=1, le=90),
+    limit: int = Query(default=10, ge=1, le=50),
+    session: Session = Depends(get_session),
+):
+    rows = trending_officials(session, days=days, limit=limit)
+    return {
+        "days": days,
+        "note": "Media coverage volume across RSS, Google News, and GDELT — not an approval or popularity metric.",
+        "items": [
+            {
+                "official": r["official"].model_dump() if hasattr(r["official"], "model_dump") else r["official"],
+                "mentions_7d": r["mentions_7d"],
+                "mentions_24h": r["mentions_24h"],
+                "avg_sentiment": r["avg_sentiment"],
+                "label": r["label"],
+            }
+            for r in rows
+        ],
+    }
 
 
 @router.get("/officials")
@@ -38,7 +66,7 @@ def api_officials(
     session: Session = Depends(get_session),
 ):
     stmt = select(Official).where(
-        Official.active == True,  # noqa: E712
+        Official.active == True,
         Official.publication_status == "verified",
     )
     if q.strip():
@@ -74,6 +102,12 @@ def api_official_detail(slug: str, session: Session = Depends(get_session)):
     inst_ids.update(e.institution_id for e in edus)
     insts = {i.id: i.model_dump() for i in session.exec(select(Institution).where(Institution.id.in_(list(inst_ids))))} if inst_ids else {}
 
+    parties = list(session.exec(select(PartyMembership).where(PartyMembership.official_id == official.id)))
+    activities = list(session.exec(select(ActivityEvent).where(ActivityEvent.official_id == official.id)))
+    gkg_links = list(session.exec(select(GkgArticleOfficial).where(GkgArticleOfficial.official_id == official.id)))
+    gkg_ids = [lnk.article_id for lnk in gkg_links]
+    gkg_articles = list(session.exec(select(GkgArticle).where(GkgArticle.id.in_(gkg_ids)).limit(20))) if gkg_ids else []
+
     return {
         "official": official.model_dump(),
         "current_positions": [
@@ -87,6 +121,9 @@ def api_official_detail(slug: str, session: Session = Depends(get_session)):
             if p.temporal_status in ("former", "historical") or p.ended_on is not None
         ],
         "education": [{**e.model_dump(), "institution": insts.get(e.institution_id)} for e in edus],
+        "party_history": [p.model_dump() for p in parties],
+        "activities": [a.model_dump() for a in activities],
+        "gdelt_articles": [g.model_dump() for g in gkg_articles],
     }
 
 
@@ -95,12 +132,19 @@ def api_official_relationships(
     slug: str,
     relation: str = Query(default=""),
     min_confidence: float = Query(default=0.0, ge=0.0, le=1.0),
+    max_hops: int = Query(default=1, ge=1, le=2),
     session: Session = Depends(get_session),
 ):
     official = session.exec(select(Official).where(Official.slug == slug)).first()
     if not official or official.id is None:
         raise HTTPException(status_code=404, detail="Official not found")
-    return ego_network(session, official.id, relation_filter=relation or None, min_confidence=min_confidence)
+    return ego_network(
+        session,
+        official.id,
+        relation_filter=relation or None,
+        min_confidence=min_confidence,
+        max_hops=max_hops,
+    )
 
 
 @router.get("/connections/path")
@@ -118,20 +162,52 @@ def api_connection_path(
     return {"from": off_a.slug, "to": off_b.slug, "paths": paths}
 
 
+@router.get("/connections/shared")
+def api_connection_shared(
+    a: str = Query(..., description="Slug of first official"),
+    b: str = Query(..., description="Slug of second official"),
+    session: Session = Depends(get_session),
+):
+    off_a = session.exec(select(Official).where(Official.slug == a)).first()
+    off_b = session.exec(select(Official).where(Official.slug == b)).first()
+    if not off_a or not off_b or off_a.id is None or off_b.id is None:
+        raise HTTPException(status_code=404, detail="One or both officials not found")
+    data = shared_connections(session, off_a.id, off_b.id)
+    return {
+        "from": off_a.slug,
+        "to": off_b.slug,
+        "shared_schools": [
+            {"institution": s["institution"].model_dump(), "a_years": s["a_years"], "b_years": s["b_years"]}
+            for s in data["shared_schools"]
+        ],
+        "shared_institutions": [
+            {"institution": i["institution"].model_dump(), "a_titles": i["a_titles"], "b_titles": i["b_titles"]}
+            for i in data["shared_institutions"]
+        ],
+        "same_state": data["same_state"].model_dump() if data["same_state"] else None,
+        "same_lga": data["same_lga"].model_dump() if data["same_lga"] else None,
+        "mutual_colleagues": [
+            {"official": m["official"].model_dump(), "edge_to_a": m["edge_to_a"].relation, "edge_to_b": m["edge_to_b"].relation}
+            for m in data["mutual_colleagues"]
+        ],
+    }
+
+
 @router.get("/institutions")
 def api_institutions(
     kind: str = Query(default=""),
     q: str = Query(default=""),
     limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     session: Session = Depends(get_session),
 ):
-    stmt = select(Institution).where(Institution.active == True)  # noqa: E712
+    stmt = select(Institution).where(Institution.active == True)
     if kind.strip():
         stmt = stmt.where(Institution.kind == kind.strip())
     if q.strip():
         stmt = stmt.where(Institution.name.ilike(f"%{q.strip()}%"))
-    items = list(session.exec(stmt.order_by(Institution.name).limit(limit)))
-    return {"items": [i.model_dump() for i in items]}
+    all_items = list(session.exec(stmt.order_by(Institution.name)))
+    return {"total": len(all_items), "items": [i.model_dump() for i in all_items[offset : offset + limit]]}
 
 
 @router.get("/regions")

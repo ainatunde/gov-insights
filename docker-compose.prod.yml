@@ -61,6 +61,32 @@ services:
     volumes:
       - vault_data:/app/data/vault
 
+  worker:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://govinsights:${POSTGRES_PASSWORD}@db:5432/govinsights
+      REDIS_URL: redis://redis-queue:6379/0
+      REDIS_CACHE_URL: redis://redis-cache:6379/0
+      USE_TASK_QUEUE: "true"
+      AUTO_CREATE_SCHEMA: "false"
+      USE_MIGRATIONS: "false"
+      DEBUG: "false"
+      APP_HOSTNAME: ${APP_HOSTNAME:-localhost}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY}
+      ADMIN_TRUSTED_ORIGINS: ${ADMIN_TRUSTED_ORIGINS:-}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET}
+    volumes:
+      - vault_data:/app/data/vault
+
 volumes:
   pgdata:
   redis_queue_data:

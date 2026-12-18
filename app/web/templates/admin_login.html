@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}Admin Sign In{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-md py-8 sm:py-12">
+  <section class="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs">
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+      Editorial &amp; Guardian Access
+    </span>
+    <h1 class="mt-3 text-2xl font-bold tracking-tight text-slate-900">Admin Console Sign In</h1>
+    <p class="mt-1.5 text-sm text-slate-600">
+      Enter the editorial API key to review office moves, process right-of-reply corrections, and manage records.
+    </p>
+
+    {% if error %}
+    <div class="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800" role="alert">
+      {{ error }}
+    </div>
+    {% endif %}
+
+    <form action="/admin/login" method="post" class="mt-5 space-y-4">
+      <div>
+        <label for="admin-api-key" class="block text-xs font-semibold text-slate-700 mb-1.5">Admin API Key</label>
+        <input
+          id="admin-api-key"
+          name="api_key"
+          type="password"
+          required
+          autocomplete="current-password"
+          placeholder="Enter admin API key..."
+          class="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        />
+      </div>
+
+      <button
+        type="submit"
+        class="w-full inline-flex items-center justify-center rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-emerald-800 transition-colors"
+      >
+        Sign In to Admin Console
+      </button>
+    </form>
+
+    <div class="mt-5 pt-4 border-t border-slate-100 text-center">
+      <a href="/" class="text-xs font-medium text-slate-600 hover:text-emerald-700">&larr; Return to public registry</a>
+    </div>
+  </section>
+</div>
+{% endblock %}

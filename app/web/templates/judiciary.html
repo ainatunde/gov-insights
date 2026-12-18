@@ -10,9 +10,14 @@
     <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Nigerian Judiciary &amp; Courts</h1>
     <p class="mt-1 text-sm text-slate-600">Track sitting justices and judges across appellate and high courts, statutory retirement alerts, and Nigerian Law School cohorts.</p>
   </div>
-  <span class="inline-flex items-center self-start rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
-    {{ courts|length }} court{{ '' if courts|length == 1 else 's' }} tracked
-  </span>
+  <div class="flex flex-wrap items-center gap-2 self-start">
+    <a href="/export/judiciary.csv" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-xs hover:border-emerald-300 hover:bg-emerald-50 transition-colors">
+      Export CSV
+    </a>
+    <span class="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {{ courts|length }} court{{ '' if courts|length == 1 else 's' }} tracked
+    </span>
+  </div>
 </div>
 
 <!-- Statutory Retirement Alerts -->

@@ -177,8 +177,56 @@
     </section>
   </div>
 
-  <!-- Right: Latest Nigerian Governance News & GDELT -->
+  <!-- Right: Trending Media Coverage Volume, Latest Nigerian Governance News & GDELT -->
   <div class="lg:col-span-5 space-y-6">
+    <!-- In the News Today — Media Coverage Volume -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+            <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>
+            7-Day Velocity
+          </span>
+          <h2 class="mt-0.5 text-base sm:text-lg font-bold tracking-tight text-slate-900">In the News Today — Media Coverage Volume</h2>
+          <p class="mt-0.5 text-xs text-slate-500">Media coverage volume (not approval or popularity)</p>
+        </div>
+      </div>
+
+      {% if trending %}
+      <ul class="mt-4 divide-y divide-slate-100">
+        {% for item in trending %}
+          {% set person = item.official %}
+          {% set t_label = (item.label|default('neutral')) | lower %}
+          <li class="py-3 first:pt-0 last:pb-0">
+            <div class="flex items-center justify-between gap-3">
+              <a href="/officials/{{ person.slug }}" class="flex items-center gap-2.5 min-w-0 group">
+                {{ avatar(person, 'xs') }}
+                <div class="min-w-0">
+                  <p class="truncate text-sm font-semibold text-slate-900 group-hover:text-emerald-700">{{ person.name }}</p>
+                  <div class="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 tabular-nums">
+                    <span><strong class="text-slate-700">{{ item.mentions_7d|default(0) }}</strong> mentions (7d)</span>
+                    <span>·</span>
+                    <span><strong class="text-slate-700">{{ item.mentions_24h|default(0) }}</strong> (24h)</span>
+                  </div>
+                </div>
+              </a>
+              <div class="shrink-0 text-right">
+                <span class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase {{ 'border-emerald-200 bg-emerald-50 text-emerald-800' if t_label == 'positive' else ('border-rose-200 bg-rose-50 text-rose-800' if t_label == 'negative' else 'border-slate-200 bg-slate-100 text-slate-700') }}">
+                  {{ t_label }}
+                </span>
+                <p class="mt-0.5 text-[10px] tabular-nums text-slate-500">Tone {{ '%+.2f'|format(item.avg_sentiment|default(0.0)) }}</p>
+              </div>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+        No media coverage spikes recorded in the last 7 days.
+      </p>
+      {% endif %}
+    </section>
+
     <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
       <div class="flex items-center justify-between gap-2">
         <div>

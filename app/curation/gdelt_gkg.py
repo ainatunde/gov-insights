@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 from sqlmodel import Session, select
 
-from app.models import GkgArticle, Institution, Official, SystemSetting, utcnow
+from app.models import GkgArticle, GkgArticleOfficial, Institution, Official, SystemSetting, utcnow
 from app.people.normalize import normalize_name
 
 log = logging.getLogger("curation.gdelt_gkg")
@@ -237,34 +237,113 @@ def _default_fetch(url: str, max_bytes: int = MAX_ZIP_BYTES) -> bytes | None:
         return bytes(buf)
 
 
-def _store_batch(session: Session, batch: list[dict[str, Any]]) -> int:
+def _store_batch(session: Session, batch: list[dict[str, Any]]) -> list[GkgArticle]:
     if not batch:
-        return 0
+        return []
     ids = [row["gkg_record_id"] for row in batch]
     existing = set(session.exec(select(GkgArticle.gkg_record_id).where(GkgArticle.gkg_record_id.in_(ids))))
-    stored = 0
+    created: list[GkgArticle] = []
     for row in batch:
         rid = row["gkg_record_id"]
         if rid in existing:
             continue
         existing.add(rid)
-        session.add(
-            GkgArticle(
-                gkg_record_id=rid,
-                published_at=row["published_at"],
-                domain=row["domain"],
-                url=row["url"],
-                title=row["title"],
-                themes_json=json.dumps(row["themes"]),
-                locations_json=json.dumps(row["locations"]),
-                persons_json=json.dumps(row["persons"]),
-                organizations_json=json.dumps(row["organizations"]),
-                tone=row["tone"],
-                nigeria_mentions=row["nigeria_mentions"],
-            )
+        article = GkgArticle(
+            gkg_record_id=rid,
+            published_at=row["published_at"],
+            domain=row["domain"],
+            url=row["url"],
+            title=row["title"],
+            themes_json=json.dumps(row["themes"]),
+            locations_json=json.dumps(row["locations"]),
+            persons_json=json.dumps(row["persons"]),
+            organizations_json=json.dumps(row["organizations"]),
+            tone=row["tone"],
+            nigeria_mentions=row["nigeria_mentions"],
         )
-        stored += 1
-    return stored
+        session.add(article)
+        created.append(article)
+    if created:
+        session.flush()
+    return created
+
+
+def _name_variants(raw_name: str) -> set[str]:
+    norm = normalize_name(raw_name)
+    if not norm:
+        return set()
+    variants = {norm}
+    if "-" in norm:
+        variants.add(" ".join(norm.replace("-", " ").split()))
+    return variants
+
+
+def link_gkg_article_to_officials(session: Session, article: GkgArticle) -> int:
+    """Match ``article.persons_json`` against verified ``Official`` names/aliases idempotently."""
+    if article.id is None:
+        session.flush()
+    if article.id is None:
+        return 0
+
+    try:
+        persons_raw = json.loads(article.persons_json or "[]")
+    except (ValueError, TypeError):
+        return 0
+    if not isinstance(persons_raw, list) or not persons_raw:
+        return 0
+
+    person_keys: set[str] = set()
+    for p in persons_raw:
+        if isinstance(p, str) and p.strip():
+            person_keys.update(_name_variants(p))
+    if not person_keys:
+        return 0
+
+    officials = session.exec(
+        select(Official.id, Official.name, Official.normalized_name, Official.aliases_json).where(
+            Official.active == True,  # noqa: E712
+            Official.merged_into_id.is_(None),
+            Official.publication_status == "verified",
+        )
+    ).all()
+    if not officials:
+        return 0
+
+    existing_ids = set(
+        session.exec(
+            select(GkgArticleOfficial.official_id).where(GkgArticleOfficial.article_id == article.id)
+        )
+    )
+
+    added = 0
+    for oid, off_name, off_norm, aliases_json in officials:
+        if oid is None or oid in existing_ids:
+            continue
+        keys: set[str] = set()
+        if off_norm:
+            keys.add(off_norm)
+            if "-" in off_norm:
+                keys.add(" ".join(off_norm.replace("-", " ").split()))
+        if off_name:
+            keys.update(_name_variants(off_name))
+        if aliases_json:
+            try:
+                aliases = json.loads(aliases_json)
+            except (ValueError, TypeError):
+                aliases = []
+            if isinstance(aliases, list):
+                for alias in aliases:
+                    if isinstance(alias, str) and alias.strip():
+                        keys.update(_name_variants(alias))
+
+        if keys & person_keys:
+            session.add(GkgArticleOfficial(article_id=article.id, official_id=oid))
+            existing_ids.add(oid)
+            added += 1
+
+    if added:
+        session.flush()
+    return added
 
 
 def ingest_gdelt_latest(
@@ -276,7 +355,7 @@ def ingest_gdelt_latest(
     """Fetch and store the latest GDELT GKG 15-minute archive idempotently by ``gkg_record_id``."""
     fetch_fn = fetcher or _default_fetch
     ref_now = now or utcnow()
-    summary: dict[str, Any] = {"status": "ok", "stamp": None, "rows": 0, "kept": 0, "stored": 0, "error": None}
+    summary: dict[str, Any] = {"status": "ok", "stamp": None, "rows": 0, "kept": 0, "stored": 0, "linked": 0, "error": None}
 
     try:
         listing = fetch_fn(LAST_UPDATE, 1_000_000)
@@ -321,11 +400,17 @@ def ingest_gdelt_latest(
                             summary["kept"] += 1
                             batch.append(parsed)
                             if len(batch) >= BATCH_SIZE:
-                                summary["stored"] += _store_batch(session, batch)
+                                created = _store_batch(session, batch)
+                                summary["stored"] += len(created)
+                                for art in created:
+                                    summary["linked"] += link_gkg_article_to_officials(session, art)
                                 session.commit()
                                 batch.clear()
                         if batch:
-                            summary["stored"] += _store_batch(session, batch)
+                            created = _store_batch(session, batch)
+                            summary["stored"] += len(created)
+                            for art in created:
+                                summary["linked"] += link_gkg_article_to_officials(session, art)
                             session.commit()
                             batch.clear()
 

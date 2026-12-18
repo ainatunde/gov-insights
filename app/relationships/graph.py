@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlmodel import Session, select
 
-from app.models import Official, OfficialRelation
+from app.models import AdminRegion, EducationRecord, Institution, Official, OfficialRelation, Position
 
 RELATION_LABELS = {
     "same_law_school_cohort": "Nigerian Law School Cohort",
@@ -32,53 +32,129 @@ def _active_edges(session: Session, *, min_confidence: float = 0.0) -> list[Offi
     return list(session.exec(stmt))
 
 
+def _format_link(
+    edge: OfficialRelation,
+    *,
+    source_id: int,
+    peer: Official,
+    hop: int,
+) -> dict[str, Any]:
+    return {
+        "relation_id": edge.id,
+        "relation": edge.relation,
+        "relation_label": RELATION_LABELS.get(edge.relation, edge.relation.replace("_", " ").title()),
+        "context_kind": edge.context_kind,
+        "context_label": edge.context_label,
+        "confidence": edge.confidence,
+        "temporal_status": edge.temporal_status,
+        "source_url": edge.source_url,
+        "method": edge.method,
+        "hop": hop,
+        "source_id": source_id,
+        "target_id": peer.id,
+        "peer": {
+            "id": peer.id,
+            "slug": peer.slug,
+            "name": peer.name,
+            "honorifics": peer.honorifics,
+            "party_slug": peer.party_slug,
+        },
+    }
+
+
 def ego_network(
     session: Session,
     official_id: int,
     *,
     relation_filter: str | None = None,
     min_confidence: float = 0.0,
+    max_hops: int = 1,
 ) -> dict[str, Any]:
-    """Return 1-hop neighbors grouped by relation plus lightweight node/edge lists for SVG rendering."""
+    """Return 1-hop or 2-hop neighbors grouped by relation plus node/edge lists for SVG rendering."""
+    hops = max(1, min(2, max_hops))
     edges = _active_edges(session, min_confidence=min_confidence)
-    relevant = [
-        e
-        for e in edges
-        if (e.official_a_id == official_id or e.official_b_id == official_id)
-        and (not relation_filter or e.relation == relation_filter)
-    ]
-    peer_ids = {e.official_b_id if e.official_a_id == official_id else e.official_a_id for e in relevant}
-    peer_ids.add(official_id)
-    officials = {o.id: o for o in session.exec(select(Official).where(Official.id.in_(list(peer_ids))))}
+    filtered = [e for e in edges if not relation_filter or e.relation == relation_filter]
+
+    hop1_edges = [e for e in filtered if e.official_a_id == official_id or e.official_b_id == official_id]
+    hop1_candidate_ids = {
+        e.official_b_id if e.official_a_id == official_id else e.official_a_id for e in hop1_edges
+    }
+    initial_ids = list(hop1_candidate_ids | {official_id})
+    officials = {o.id: o for o in session.exec(select(Official).where(Official.id.in_(initial_ids)))}
+
+    verified_hop1_ids = {
+        oid
+        for oid in hop1_candidate_ids
+        if (peer := officials.get(oid)) is not None and peer.publication_status == "verified"
+    }
+
+    hop2_edges: list[OfficialRelation] = []
+    if hops == 2 and verified_hop1_ids:
+        hop1_keys = {e.id if e.id is not None else e.relation_key for e in hop1_edges}
+        hop2_edges = [
+            e
+            for e in filtered
+            if (e.id if e.id is not None else e.relation_key) not in hop1_keys
+            and e.official_a_id != official_id
+            and e.official_b_id != official_id
+            and (e.official_a_id in verified_hop1_ids or e.official_b_id in verified_hop1_ids)
+        ]
+        missing_ids = (
+            {e.official_a_id for e in hop2_edges} | {e.official_b_id for e in hop2_edges}
+        ) - set(officials)
+        if missing_ids:
+            for o in session.exec(select(Official).where(Official.id.in_(list(missing_ids)))):
+                officials[o.id] = o
 
     links: list[dict[str, Any]] = []
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    seen_edges: set[int | str] = set()
+    node_hops: dict[int, int] = {}
 
-    for e in sorted(relevant, key=lambda r: (-r.confidence, r.id or 0)):
+    center_official = officials.get(official_id)
+    if center_official is not None and center_official.publication_status == "verified":
+        node_hops[official_id] = 0
+
+    for e in sorted(hop1_edges, key=lambda r: (-r.confidence, r.id or 0)):
+        edge_key = e.id if e.id is not None else e.relation_key
+        if edge_key in seen_edges:
+            continue
         peer_id = e.official_b_id if e.official_a_id == official_id else e.official_a_id
         peer = officials.get(peer_id)
-        if not peer or peer.publication_status != "verified":
+        if not peer or peer.publication_status != "verified" or peer.id is None:
             continue
-        item = {
-            "relation_id": e.id,
-            "relation": e.relation,
-            "relation_label": RELATION_LABELS.get(e.relation, e.relation.replace("_", " ").title()),
-            "context_kind": e.context_kind,
-            "context_label": e.context_label,
-            "confidence": e.confidence,
-            "temporal_status": e.temporal_status,
-            "source_url": e.source_url,
-            "method": e.method,
-            "peer": {
-                "id": peer.id,
-                "slug": peer.slug,
-                "name": peer.name,
-                "honorifics": peer.honorifics,
-                "party_slug": peer.party_slug,
-            },
-        }
+        seen_edges.add(edge_key)
+        item = _format_link(e, source_id=official_id, peer=peer, hop=1)
         links.append(item)
         grouped[e.relation].append(item)
+        node_hops[peer.id] = 1
+
+    if hops == 2:
+        for e in sorted(hop2_edges, key=lambda r: (-r.confidence, r.id or 0)):
+            edge_key = e.id if e.id is not None else e.relation_key
+            if edge_key in seen_edges:
+                continue
+            off_a = officials.get(e.official_a_id)
+            off_b = officials.get(e.official_b_id)
+            if (
+                not off_a
+                or not off_b
+                or off_a.publication_status != "verified"
+                or off_b.publication_status != "verified"
+                or off_a.id is None
+                or off_b.id is None
+            ):
+                continue
+            if off_b.id in verified_hop1_ids and off_a.id not in verified_hop1_ids:
+                source_id, peer = off_b.id, off_a
+            else:
+                source_id, peer = off_a.id, off_b
+            seen_edges.add(edge_key)
+            item = _format_link(e, source_id=source_id, peer=peer, hop=2)
+            links.append(item)
+            grouped[e.relation].append(item)
+            if peer.id not in node_hops:
+                node_hops[peer.id] = 2
 
     nodes = [
         {
@@ -86,11 +162,152 @@ def ego_network(
             "slug": o.slug,
             "name": o.name,
             "is_center": o.id == official_id,
+            "hop": hop_val,
         }
-        for o in officials.values()
-        if o.publication_status == "verified"
+        for oid, hop_val in sorted(node_hops.items(), key=lambda kv: (kv[1], kv[0]))
+        if (o := officials.get(oid)) is not None
     ]
-    return {"center_id": official_id, "nodes": nodes, "links": links, "grouped": dict(grouped)}
+    return {"center_id": official_id, "max_hops": hops, "nodes": nodes, "links": links, "grouped": dict(grouped)}
+
+
+def _format_edu_years(rec: EducationRecord) -> str:
+    if rec.start_year and rec.end_year:
+        return f"{rec.start_year}-{rec.end_year}"
+    if rec.start_year:
+        return str(rec.start_year)
+    if rec.end_year:
+        return str(rec.end_year)
+    return "undated"
+
+
+def shared_connections(session: Session, official_a_id: int, official_b_id: int) -> dict[str, Any]:
+    """Return shared schools, shared institutions, shared regions, and mutual colleagues between two officials."""
+    off_a = session.get(Official, official_a_id)
+    off_b = session.get(Official, official_b_id)
+    if not off_a or not off_b:
+        return {
+            "shared_schools": [],
+            "shared_institutions": [],
+            "same_state": None,
+            "same_lga": None,
+            "mutual_colleagues": [],
+        }
+
+    edus_a: dict[int, list[EducationRecord]] = defaultdict(list)
+    edus_b: dict[int, list[EducationRecord]] = defaultdict(list)
+    for rec in session.exec(
+        select(EducationRecord).where(EducationRecord.official_id.in_([official_a_id, official_b_id]))
+    ):
+        if rec.official_id == official_a_id:
+            edus_a[rec.institution_id].append(rec)
+        else:
+            edus_b[rec.institution_id].append(rec)
+
+    pos_a: dict[int, list[Position]] = defaultdict(list)
+    pos_b: dict[int, list[Position]] = defaultdict(list)
+    for pos in session.exec(select(Position).where(Position.official_id.in_([official_a_id, official_b_id]))):
+        if pos.official_id == official_a_id:
+            pos_a[pos.institution_id].append(pos)
+        else:
+            pos_b[pos.institution_id].append(pos)
+
+    common_school_ids = set(edus_a) & set(edus_b)
+    common_inst_ids = set(pos_a) & set(pos_b)
+    needed_inst_ids = list(common_school_ids | common_inst_ids)
+    institutions = (
+        {i.id: i for i in session.exec(select(Institution).where(Institution.id.in_(needed_inst_ids)))}
+        if needed_inst_ids
+        else {}
+    )
+
+    shared_schools = [
+        {
+            "institution": inst,
+            "a_years": [_format_edu_years(r) for r in edus_a[iid]],
+            "b_years": [_format_edu_years(r) for r in edus_b[iid]],
+        }
+        for iid in sorted(common_school_ids, key=lambda i: institutions[i].name if i in institutions else "")
+        if (inst := institutions.get(iid)) is not None
+    ]
+
+    shared_institutions = [
+        {
+            "institution": inst,
+            "a_titles": [p.title for p in pos_a[iid]],
+            "b_titles": [p.title for p in pos_b[iid]],
+        }
+        for iid in sorted(common_inst_ids, key=lambda i: institutions[i].name if i in institutions else "")
+        if (inst := institutions.get(iid)) is not None
+    ]
+
+    same_state = (
+        session.get(AdminRegion, off_a.state_region_id)
+        if off_a.state_region_id and off_a.state_region_id == off_b.state_region_id
+        else None
+    )
+    same_lga = (
+        session.get(AdminRegion, off_a.lga_region_id)
+        if off_a.lga_region_id and off_a.lga_region_id == off_b.lga_region_id
+        else None
+    )
+
+    edges_a: dict[int, OfficialRelation] = {}
+    edges_b: dict[int, OfficialRelation] = {}
+    candidate_edges = list(
+        session.exec(
+            select(OfficialRelation).where(
+                OfficialRelation.status == "shown",
+                (
+                    OfficialRelation.official_a_id.in_([official_a_id, official_b_id])
+                    | OfficialRelation.official_b_id.in_([official_a_id, official_b_id])
+                ),
+            )
+        )
+    )
+    for edge in sorted(candidate_edges, key=lambda r: (-r.confidence, r.id or 0)):
+        if edge.official_a_id == official_a_id or edge.official_b_id == official_a_id:
+            peer_id = edge.official_b_id if edge.official_a_id == official_a_id else edge.official_a_id
+            if peer_id not in (official_a_id, official_b_id) and peer_id not in edges_a:
+                edges_a[peer_id] = edge
+        if edge.official_a_id == official_b_id or edge.official_b_id == official_b_id:
+            peer_id = edge.official_b_id if edge.official_a_id == official_b_id else edge.official_a_id
+            if peer_id not in (official_a_id, official_b_id) and peer_id not in edges_b:
+                edges_b[peer_id] = edge
+
+    mutual_ids = list(set(edges_a) & set(edges_b))
+    mutual_officials = (
+        {
+            o.id: o
+            for o in session.exec(
+                select(Official).where(Official.id.in_(mutual_ids), Official.publication_status == "verified")
+            )
+        }
+        if mutual_ids
+        else {}
+    )
+    mutual_colleagues = [
+        {
+            "official": off,
+            "edge_to_a": edges_a[oid],
+            "edge_to_b": edges_b[oid],
+        }
+        for oid in mutual_ids
+        if (off := mutual_officials.get(oid)) is not None
+    ]
+    mutual_colleagues.sort(
+        key=lambda item: (
+            -(item["edge_to_a"].confidence + item["edge_to_b"].confidence),
+            item["official"].name,
+        )
+    )
+
+    return {
+        "shared_schools": shared_schools,
+        "shared_institutions": shared_institutions,
+        "same_state": same_state,
+        "same_lga": same_lga,
+        "mutual_colleagues": mutual_colleagues,
+    }
 
 
 def find_paths(

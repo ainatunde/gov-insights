@@ -292,14 +292,121 @@
       </div>
     </section>
 
+    <!-- Party History ("Cross-Carpeting") -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Political Affiliation Timeline</span>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">Party History (&ldquo;Cross-Carpeting&rdquo;)</h2>
+        </div>
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+          {{ (party_history|default([]))|length }} record{{ '' if (party_history|default([]))|length == 1 else 's' }}
+        </span>
+      </div>
+
+      {% if party_history %}
+      <ol class="mt-4 relative border-l border-slate-200 ml-2.5 space-y-4">
+        {% for pm in party_history %}
+        <li class="pl-5 relative">
+          <span class="absolute -left-1.5 top-1.5 h-3 w-3 rounded-full border-2 border-white bg-emerald-600"></span>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-bold uppercase text-emerald-800">
+              {{ pm.party_slug }}
+            </span>
+            <span class="text-xs font-medium tabular-nums text-slate-600">
+              {{ pm.started_on|default('?') }} – {{ pm.ended_on|default('Present') }}
+            </span>
+          </div>
+          {% if pm.note %}
+          <p class="mt-1 text-xs text-slate-600">{{ pm.note }}</p>
+          {% endif %}
+          <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+            <span>Source: {{ pm.source_name }}</span>
+            {% if pm.source_url %}
+            <a href="{{ pm.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">Evidence &nearr;</a>
+            {% endif %}
+          </div>
+        </li>
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="mt-3 text-xs text-slate-500">No historical party changes recorded yet.</p>
+      {% endif %}
+    </section>
+
+    <!-- Civic Activity Log (Bills, Hearings, Rulings, Tribunals, Probes) -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Official Actions</span>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">Civic Activity Log (Bills, Hearings, Rulings, Tribunals, Probes)</h2>
+        </div>
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+          {{ (activities|default([]))|length }} event{{ '' if (activities|default([]))|length == 1 else 's' }}
+        </span>
+      </div>
+
+      {% if activities %}
+      <div class="mt-4 space-y-3">
+        {% for row in activities %}
+          {% set event = row.event %}
+          {% set inst = row.institution %}
+          {% set ev_status = (event.status|default('reported')) | lower %}
+          <article class="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold capitalize text-slate-700">
+                  {{ (event.kind|default('other')) | replace('_', ' ') }}
+                </span>
+                <span class="rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize {{ 'border-emerald-200 bg-emerald-50 text-emerald-800' if ev_status in ('passed', 'confirmed', 'completed', 'resolved', 'enacted') else ('border-amber-200 bg-amber-50 text-amber-800' if ev_status in ('pending', 'ongoing', 'reported', 'introduced') else 'border-slate-200 bg-slate-100 text-slate-700') }}">
+                  {{ ev_status | replace('_', ' ') }}
+                </span>
+              </div>
+              {% if event.event_date %}
+              <time class="text-xs font-medium tabular-nums text-slate-500">{{ event.event_date }}</time>
+              {% endif %}
+            </div>
+            <h3 class="mt-2 text-sm font-bold text-slate-900">{{ event.title }}</h3>
+            {% if event.summary %}
+            <p class="mt-1 text-xs text-slate-600 leading-relaxed">{{ event.summary }}</p>
+            {% endif %}
+            <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+              {% if inst %}
+              <span>Institution: <a href="/institutions/{{ inst.slug }}" class="font-medium text-emerald-700 hover:underline">{{ inst.name }}</a></span>
+              {% endif %}
+              <span>Source: {{ event.source_name }}</span>
+              {% if event.source_url %}
+              <a href="{{ event.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">Evidence &nearr;</a>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="mt-3 text-xs text-slate-500">No bills, hearings, rulings, tribunals, or probes logged for this official yet.</p>
+      {% endif %}
+    </section>
+
     <!-- 3. How They Are Connected -->
     <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      {% set active_hops = max_hops|default(network.max_hops|default(1) if network else 1) %}
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Relationship Graph</span>
           <h2 class="text-lg font-bold tracking-tight text-slate-900">How they are connected</h2>
         </div>
-        <a href="/connections?a={{ official.slug }}" class="text-xs font-semibold text-emerald-700 hover:text-emerald-800">Open Pathfinder &rarr;</a>
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- 1-hop / 2-hop ego-graph toggle -->
+          <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs" role="group" aria-label="Ego graph depth">
+            <a href="?hops=1" class="rounded-md px-2.5 py-1 font-semibold transition-colors {{ 'bg-emerald-700 text-white shadow-xs' if active_hops == 1 else 'text-slate-700 hover:text-emerald-700' }}">
+              1-hop
+            </a>
+            <a href="?hops=2" class="rounded-md px-2.5 py-1 font-semibold transition-colors {{ 'bg-emerald-700 text-white shadow-xs' if active_hops == 2 else 'text-slate-700 hover:text-emerald-700' }}">
+              2-hop
+            </a>
+          </div>
+          <a href="/connections?a={{ official.slug }}" class="text-xs font-semibold text-emerald-700 hover:text-emerald-800">Open Pathfinder &rarr;</a>
+        </div>
       </div>
 
       {% if network and network.links %}
@@ -317,10 +424,18 @@
 
       <!-- Inline SVG Ego-Network -->
       <div class="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3 overflow-hidden">
-        <svg id="ego-svg" viewBox="0 0 640 380" class="w-full h-auto" role="img" aria-label="Interactive ego-network diagram for {{ official.name }}"></svg>
-        <p id="ego-hover-caption" class="mt-2 text-center text-xs text-slate-600 min-h-[1rem]">
-          Click any connected official node to inspect their profile, or filter by relationship above.
-        </p>
+        <svg id="ego-svg" viewBox="0 0 680 420" class="w-full h-auto" role="img" aria-label="Interactive ego-network diagram for {{ official.name }}"></svg>
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+          <p id="ego-hover-caption" class="min-h-[1rem]">
+            Click any connected official node to inspect their profile, or filter by relationship above.
+          </p>
+          {% if active_hops == 2 %}
+          <span class="inline-flex items-center gap-2 text-[11px] text-slate-500">
+            <span class="inline-flex items-center gap-1"><span class="inline-block w-4 border-t-2 border-emerald-600"></span>1-hop</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block w-4 border-t-2 border-dashed border-slate-500"></span>2-hop</span>
+          </span>
+          {% endif %}
+        </div>
       </div>
 
       <script type="application/json" id="ego-network-data">{{ network | tojson }}</script>
@@ -333,7 +448,8 @@
 
           var payload = JSON.parse(dataEl.textContent || '{}');
           var allLinks = payload.links || [];
-          var centerNode = (payload.nodes || []).find(function (n) { return n.is_center; }) || { name: '{{ official.name | e }}', slug: '{{ official.slug | e }}' };
+          var allNodes = payload.nodes || [];
+          var centerNode = allNodes.find(function (n) { return n.is_center; }) || { id: payload.center_id, name: '{{ official.name | e }}', slug: '{{ official.slug | e }}' };
 
           function initials(name) {
             var parts = (name || 'NG').trim().split(/\s+/);
@@ -361,88 +477,146 @@
             while (svg.firstChild) svg.removeChild(svg.firstChild);
             var filtered = filterRel === 'all' ? allLinks : allLinks.filter(function (l) { return l.relation === filterRel; });
 
-            // Deduplicate peers keeping highest-confidence link per peer for clean node layout
-            var byPeer = {};
+            var hop1ByPeer = {};
+            var hop2ByPeer = {};
             filtered.forEach(function (l) {
               var pid = l.peer && l.peer.id;
               if (!pid) return;
-              if (!byPeer[pid]) byPeer[pid] = [];
-              byPeer[pid].push(l);
+              if ((l.hop || 1) === 2) {
+                if (!hop2ByPeer[pid]) hop2ByPeer[pid] = [];
+                hop2ByPeer[pid].push(l);
+              } else {
+                if (!hop1ByPeer[pid]) hop1ByPeer[pid] = [];
+                hop1ByPeer[pid].push(l);
+              }
             });
-            var peerIds = Object.keys(byPeer).slice(0, 14);
-            var cx = 320, cy = 190;
 
-            // Background concentric guide ring
+            var hop1Ids = Object.keys(hop1ByPeer).slice(0, 12);
+            var hop2Ids = Object.keys(hop2ByPeer).filter(function (pid) { return !hop1ByPeer[pid]; }).slice(0, 12);
+            var hasHop2 = hop2Ids.length > 0;
+
+            var cx = 340, cy = 210;
+            var r1 = hasHop2 ? 105 : 138;
+            var r2 = 168;
+
+            // Guide rings
             svg.appendChild(svgEl('circle', {
-              cx: cx, cy: cy, r: 132,
+              cx: cx, cy: cy, r: r1,
               fill: 'none', stroke: '#E2E8F0', 'stroke-width': '1', 'stroke-dasharray': '4 4'
             }));
+            if (hasHop2) {
+              svg.appendChild(svgEl('circle', {
+                cx: cx, cy: cy, r: r2,
+                fill: 'none', stroke: '#CBD5E1', 'stroke-width': '1', 'stroke-dasharray': '3 5'
+              }));
+            }
 
-            // Draw links & peer nodes
-            peerIds.forEach(function (pid, idx) {
-              var linksForPeer = byPeer[pid];
-              var primary = linksForPeer[0];
-              var angle = (idx / Math.max(peerIds.length, 1)) * Math.PI * 2 - Math.PI / 2;
-              var radius = peerIds.length > 9 ? (idx % 2 === 0 ? 142 : 112) : 132;
-              var px = cx + Math.cos(angle) * radius;
-              var py = cy + Math.sin(angle) * radius;
+            var nodePositions = {};
+            if (centerNode.id != null) {
+              nodePositions[String(centerNode.id)] = { x: cx, y: cy };
+            }
 
-              var line = svgEl('line', {
-                x1: cx, y1: cy, x2: px, y2: py,
-                stroke: primary.confidence >= 0.85 ? '#059669' : '#94A3B8',
-                'stroke-width': primary.confidence >= 0.85 ? '2' : '1.5',
-                'stroke-opacity': '0.65'
-              });
+            hop1Ids.forEach(function (pid, idx) {
+              var angle = (idx / Math.max(hop1Ids.length, 1)) * Math.PI * 2 - Math.PI / 2;
+              var rad = (!hasHop2 && hop1Ids.length > 9) ? (idx % 2 === 0 ? 148 : 114) : r1;
+              nodePositions[pid] = {
+                x: cx + Math.cos(angle) * rad,
+                y: cy + Math.sin(angle) * rad,
+                angle: angle
+              };
+            });
+
+            hop2Ids.forEach(function (pid, idx) {
+              var primary = hop2ByPeer[pid][0];
+              var srcPos = nodePositions[String(primary.source_id)];
+              var baseAngle = srcPos && srcPos.angle != null
+                ? srcPos.angle + ((idx % 2 === 0 ? 1 : -1) * 0.22)
+                : (idx / Math.max(hop2Ids.length, 1)) * Math.PI * 2 - Math.PI / 2;
+              nodePositions[pid] = {
+                x: cx + Math.cos(baseAngle) * r2,
+                y: cy + Math.sin(baseAngle) * r2,
+                angle: baseAngle
+              };
+            });
+
+            function drawNode(primary, pos, isHop2) {
+              var origin = isHop2 && nodePositions[String(primary.source_id)]
+                ? nodePositions[String(primary.source_id)]
+                : { x: cx, y: cy };
+
+              var lineAttrs = {
+                x1: origin.x, y1: origin.y, x2: pos.x, y2: pos.y,
+                stroke: isHop2 ? '#64748B' : (primary.confidence >= 0.85 ? '#059669' : '#94A3B8'),
+                'stroke-width': isHop2 ? '1.4' : (primary.confidence >= 0.85 ? '2' : '1.5'),
+                'stroke-opacity': isHop2 ? '0.55' : '0.65'
+              };
+              if (isHop2) {
+                lineAttrs['stroke-dasharray'] = '5 4';
+              }
+              var line = svgEl('line', lineAttrs);
               svg.appendChild(line);
 
               var anchor = svgEl('a', { href: '/officials/' + encodeURIComponent(primary.peer.slug) });
               var g = svgEl('g', { style: 'cursor:pointer;' });
 
-              var circle = svgEl('circle', {
-                cx: px, cy: py, r: 20,
-                fill: '#FFFFFF',
-                stroke: '#008751',
-                'stroke-width': '2'
-              });
+              var circleAttrs = {
+                cx: pos.x, cy: pos.y, r: isHop2 ? 16 : 20,
+                fill: isHop2 ? '#F8FAFC' : '#FFFFFF',
+                stroke: isHop2 ? '#64748B' : '#008751',
+                'stroke-width': isHop2 ? '1.6' : '2'
+              };
+              if (isHop2) {
+                circleAttrs['stroke-dasharray'] = '4 3';
+              }
+              var circle = svgEl('circle', circleAttrs);
               g.appendChild(circle);
 
               var txt = svgEl('text', {
-                x: px, y: py + 4,
+                x: pos.x, y: pos.y + 4,
                 'text-anchor': 'middle',
-                'font-size': '11',
+                'font-size': isHop2 ? '9.5' : '11',
                 'font-weight': '700',
-                fill: '#065F46'
+                fill: isHop2 ? '#334155' : '#065F46'
               });
               txt.textContent = initials(primary.peer.name);
               g.appendChild(txt);
 
-              var lblY = py + (Math.sin(angle) > 0.35 ? 34 : -26);
+              var lblY = pos.y + (Math.sin(pos.angle) > 0.35 ? (isHop2 ? 28 : 34) : (isHop2 ? -22 : -26));
               var lbl = svgEl('text', {
-                x: px, y: lblY,
+                x: pos.x, y: lblY,
                 'text-anchor': 'middle',
-                'font-size': '10.5',
-                'font-weight': '600',
-                fill: '#0F172A'
+                'font-size': isHop2 ? '9.5' : '10.5',
+                'font-weight': isHop2 ? '500' : '600',
+                fill: isHop2 ? '#475569' : '#0F172A'
               });
               lbl.textContent = shortName(primary.peer.name);
               g.appendChild(lbl);
 
               g.addEventListener('mouseenter', function () {
                 circle.setAttribute('fill', '#ECFDF5');
-                line.setAttribute('stroke-width', '3');
+                line.setAttribute('stroke-width', isHop2 ? '2.2' : '3');
                 line.setAttribute('stroke-opacity', '1');
                 if (caption) {
-                  caption.textContent = primary.peer.name + ' — ' + primary.relation_label + (primary.context_label ? ' (' + primary.context_label + ')' : '');
+                  var hopTag = isHop2 ? ' [2-hop]' : '';
+                  caption.textContent = primary.peer.name + ' — ' + primary.relation_label + hopTag + (primary.context_label ? ' (' + primary.context_label + ')' : '');
                 }
               });
               g.addEventListener('mouseleave', function () {
-                circle.setAttribute('fill', '#FFFFFF');
-                line.setAttribute('stroke-width', primary.confidence >= 0.85 ? '2' : '1.5');
-                line.setAttribute('stroke-opacity', '0.65');
+                circle.setAttribute('fill', isHop2 ? '#F8FAFC' : '#FFFFFF');
+                line.setAttribute('stroke-width', isHop2 ? '1.4' : (primary.confidence >= 0.85 ? '2' : '1.5'));
+                line.setAttribute('stroke-opacity', isHop2 ? '0.55' : '0.65');
               });
 
               anchor.appendChild(g);
               svg.appendChild(anchor);
+            }
+
+            // Draw hop-2 first so hop-1 nodes sit cleanly above hop-2 lines
+            hop2Ids.forEach(function (pid) {
+              drawNode(hop2ByPeer[pid][0], nodePositions[pid], true);
+            });
+            hop1Ids.forEach(function (pid) {
+              drawNode(hop1ByPeer[pid][0], nodePositions[pid], false);
             });
 
             // Center Node
@@ -507,11 +681,16 @@
             <h3 class="text-sm font-bold text-slate-900">{{ group_title }}</h3>
             <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
               {% for edge in group_items %}
-              <div class="rounded-lg border border-slate-200 bg-white p-3.5 shadow-xs">
+              <div class="rounded-lg border {{ 'border-dashed border-slate-300 bg-slate-50' if edge.hop == 2 else 'border-slate-200 bg-white' }} p-3.5 shadow-xs">
                 <div class="flex items-start justify-between gap-2">
-                  <a href="/officials/{{ edge.peer.slug }}" class="text-sm font-semibold text-slate-900 hover:text-emerald-700">
-                    {{ edge.peer.name }}
-                  </a>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <a href="/officials/{{ edge.peer.slug }}" class="text-sm font-semibold text-slate-900 hover:text-emerald-700">
+                      {{ edge.peer.name }}
+                    </a>
+                    {% if edge.hop == 2 %}
+                    <span class="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">2-hop</span>
+                    {% endif %}
+                  </div>
                   {{ confidence_badge(edge.confidence) }}
                 </div>
                 <p class="mt-1 text-xs font-medium text-emerald-700">{{ edge.relation_label }}</p>
@@ -535,6 +714,48 @@
       <p class="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
         No verified connection edges recorded for {{ official.name }} yet.
       </p>
+      {% endif %}
+    </section>
+
+    <!-- GDELT Global Knowledge Graph Mentions & Tone -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">International &amp; Media Monitoring</span>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">GDELT Global Knowledge Graph Mentions &amp; Tone</h2>
+          <p class="mt-0.5 text-xs text-slate-500">GDELT word-list tone, not editorial judgement</p>
+        </div>
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+          {{ (gdelt_articles|default([]))|length }} mention{{ '' if (gdelt_articles|default([]))|length == 1 else 's' }}
+        </span>
+      </div>
+
+      {% if gdelt_articles %}
+      <ul class="mt-4 divide-y divide-slate-100">
+        {% for art in gdelt_articles %}
+        <li class="py-3 first:pt-0 last:pb-0">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <a href="{{ art.url }}" target="_blank" rel="noopener noreferrer" class="text-xs sm:text-sm font-semibold text-slate-900 hover:text-emerald-700 line-clamp-2">
+                {{ art.title or art.url }}
+              </a>
+              <div class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500">
+                <span class="font-medium text-slate-700">{{ art.domain|default('gdelt') }}</span>
+                {% if art.published_at %}
+                <span>·</span>
+                <time class="tabular-nums">{{ art.published_at.strftime('%d %b %Y') if art.published_at.strftime is defined else art.published_at }}</time>
+                {% endif %}
+              </div>
+            </div>
+            <span class="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-700" title="GDELT word-list tone, not editorial judgement">
+              Tone {{ '%+.2f'|format(art.tone|default(0.0)) }}
+            </span>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-3 text-xs text-slate-500">No GDELT Global Knowledge Graph articles matched to {{ official.name }} yet.</p>
       {% endif %}
     </section>
   </div>

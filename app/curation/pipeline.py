@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from sqlmodel import Session
 
+from app.alerts.service import dispatch_alerts_for_recent_items
 from app.curation.career_news import process_curated_moves
 from app.curation.gdelt_gkg import ingest_gdelt_latest
 from app.curation.google_news import ingest_google_news_beats, ingest_google_news_targeted
 from app.curation.rss import ingest_rss_sources
+from app.curation.wikidata_officials import sync_wikidata_batch
 from app.models import OperationalRun, utcnow
 from app.people.temporal import reconcile as reconcile_temporal
 from app.relationships.inference import reconcile_relationships
@@ -18,8 +21,13 @@ from app.relationships.inference import reconcile_relationships
 log = logging.getLogger("curation.pipeline")
 
 
-def run_all_curation(session: Session) -> dict[str, Any]:
-    """Run RSS, Google News beats + targeted, GDELT, move extraction, and temporal/relationship reconciliation."""
+def run_all_curation(
+    session: Session,
+    *,
+    include_wikidata: bool = False,
+    wikidata_limit: int = 30,
+) -> dict[str, Any]:
+    """Run optional Wikidata sync, RSS, Google News, GDELT, career moves, reconciliation, and alerts dispatch."""
     run = OperationalRun(job_name="curation_pipeline", status="running")
     session.add(run)
     session.commit()
@@ -28,14 +36,20 @@ def run_all_curation(session: Session) -> dict[str, Any]:
     stages: dict[str, Any] = {}
     errors: list[str] = []
 
-    steps = (
-        ("rss", lambda: ingest_rss_sources(session)),
-        ("google_news_beats", lambda: ingest_google_news_beats(session)),
-        ("google_news_targeted", lambda: ingest_google_news_targeted(session)),
-        ("gdelt_gkg", lambda: ingest_gdelt_latest(session)),
-        ("career_moves", lambda: process_curated_moves(session)),
-        ("temporal_reconcile", lambda: reconcile_temporal(session)),
-        ("relationships_reconcile", lambda: reconcile_relationships(session)),
+    steps: list[tuple[str, Callable[[], Any]]] = []
+    if include_wikidata:
+        steps.append(("wikidata", lambda: sync_wikidata_batch(session, limit=wikidata_limit)))
+    steps.extend(
+        [
+            ("rss", lambda: ingest_rss_sources(session)),
+            ("google_news_beats", lambda: ingest_google_news_beats(session)),
+            ("google_news_targeted", lambda: ingest_google_news_targeted(session)),
+            ("gdelt_gkg", lambda: ingest_gdelt_latest(session)),
+            ("career_moves", lambda: process_curated_moves(session)),
+            ("temporal_reconcile", lambda: reconcile_temporal(session)),
+            ("relationships_reconcile", lambda: reconcile_relationships(session)),
+            ("alerts_dispatch", lambda: dispatch_alerts_for_recent_items(session)),
+        ]
     )
 
     for name, fn in steps:

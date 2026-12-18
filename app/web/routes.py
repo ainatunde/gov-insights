@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import math
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -14,37 +16,49 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.alerts.service import subscribe_official
-from app.auth.service import require_admin
+from app.analytics.velocity import trending_officials
+from app.auth.service import ADMIN_COOKIE_NAME, require_admin, verify_admin_key
 from app.corrections.service import review_correction, submit_correction
+from app.curation.bulk_import import import_officials_csv
 from app.curation.pipeline import run_all_curation
+from app.curation.wikidata_officials import sync_wikidata_batch
 from app.database import get_session
 from app.guardian.checks import run_all_checks
 from app.media.store import file_for
 from app.models import (
+    ActivityEvent,
     AdminRegion,
     Correction,
     CuratedItem,
     CuratedItemOfficial,
     EducationRecord,
     GkgArticle,
+    GkgArticleOfficial,
     Institution,
     OfficeMove,
     Official,
     OfficialRelation,
     OperationalRun,
+    PartyMembership,
     Position,
     Source,
     utcnow,
 )
+from app.people.merge import MergeError, merge_officials
 from app.people.moves import MoveError, approve_move, reject_move
+from app.people.normalize import normalize_name, official_slug, strip_honorifics
 from app.people.temporal import current_clause, judicial_retirement_alerts, reconcile as reconcile_temporal
-from app.relationships.graph import ego_network, find_paths
-from app.relationships.inference import reconcile_relationships
+from app.relationships.graph import ego_network, find_paths, shared_connections
+from app.relationships.inference import reconcile_relationships, relation_key
+from app.web.export import export_judiciary_csv, export_lgas_csv, export_officials_csv
+from app.web.ratelimit import rate_limit
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 router = APIRouter(tags=["web"])
+
+PAGE_SIZE = 24
 
 BRANCH_CHOICES = [
     ("", "All branches"),
@@ -88,6 +102,33 @@ def serve_stored_image(filename: str):
     )
 
 
+@router.get("/export/officials.csv")
+def download_officials_csv(session: Session = Depends(get_session)):
+    return Response(
+        content=export_officials_csv(session),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gov-insights-officials.csv"'},
+    )
+
+
+@router.get("/export/judiciary.csv")
+def download_judiciary_csv(session: Session = Depends(get_session)):
+    return Response(
+        content=export_judiciary_csv(session),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gov-insights-judiciary.csv"'},
+    )
+
+
+@router.get("/export/local-governments.csv")
+def download_lgas_csv(session: Session = Depends(get_session)):
+    return Response(
+        content=export_lgas_csv(session),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gov-insights-nigeria-774-lgas.csv"'},
+    )
+
+
 @router.get("/", response_class=HTMLResponse)
 def home_page(request: Request, q: str = Query(default=""), session: Session = Depends(get_session)):
     stats = {
@@ -116,11 +157,12 @@ def home_page(request: Request, q: str = Query(default=""), session: Session = D
 
     recent_news = list(session.exec(select(CuratedItem).order_by(CuratedItem.id.desc()).limit(10)))
     recent_gdelt = list(session.exec(select(GkgArticle).order_by(GkgArticle.id.desc()).limit(6)))
+    trending = trending_officials(session, days=7, limit=8)
 
     featured_raw = list(
         session.exec(
             select(Official)
-            .where(Official.active == True, Official.publication_status == "verified")  # noqa: E712
+            .where(Official.active == True, Official.publication_status == "verified")
             .order_by(Official.id.desc())
             .limit(8)
         )
@@ -139,11 +181,14 @@ def home_page(request: Request, q: str = Query(default=""), session: Session = D
         "home.html",
         {
             "title": "Gov Insights — Nigerian Officials, Judiciary & 774 LGAs",
+            "og_title": "Gov Insights — Nigerian Political & Civic Intelligence",
+            "og_description": "Track Nigerian politicians, judges, and 774 LGA officials — current offices, career timelines, and verified connections.",
             "active_nav": "home",
             "stats": stats,
             "recent_moves": recent_moves,
             "recent_news": recent_news,
             "recent_gdelt": recent_gdelt,
+            "trending": trending,
             "featured_officials": featured_officials,
             "q": q,
         },
@@ -157,10 +202,11 @@ def officials_directory(
     branch: str = Query(default=""),
     status_filter: str = Query(default="all"),
     state_slug: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
     session: Session = Depends(get_session),
 ):
     stmt = select(Official).where(
-        Official.active == True,  # noqa: E712
+        Official.active == True,
         Official.publication_status == "verified",
     )
     if q.strip():
@@ -179,10 +225,8 @@ def officials_directory(
     region_map = {r.id: r for r in session.exec(select(AdminRegion))}
 
     current_by_off: dict[int, list[dict]] = {}
-    any_by_off: set[int] = set()
     branch_match: set[int] = set()
     for p in all_positions:
-        any_by_off.add(p.official_id)
         if p.ended_on is None and p.temporal_status == "current":
             current_by_off.setdefault(p.official_id, []).append(
                 {"position": p, "institution": inst_map.get(p.institution_id)}
@@ -212,6 +256,12 @@ def officials_directory(
             }
         )
 
+    total = len(filtered)
+    total_pages = max(1, math.ceil(total / PAGE_SIZE))
+    safe_page = min(page, total_pages)
+    start = (safe_page - 1) * PAGE_SIZE
+    paged = filtered[start : start + PAGE_SIZE]
+
     states = sorted([r for r in region_map.values() if r.kind == "state"], key=lambda r: r.name)
     return templates.TemplateResponse(
         request,
@@ -219,7 +269,11 @@ def officials_directory(
         {
             "title": "Officials Directory — Gov Insights",
             "active_nav": "officials",
-            "officials": filtered[:120],
+            "officials": paged,
+            "page": safe_page,
+            "per_page": PAGE_SIZE,
+            "total": total,
+            "total_pages": total_pages,
             "q": q,
             "branch": branch,
             "status_filter": status_filter,
@@ -234,6 +288,7 @@ def officials_directory(
 def official_detail(
     request: Request,
     slug: str,
+    hops: int = Query(default=1, ge=1, le=2),
     alert_saved: int = Query(default=0),
     correction_saved: int = Query(default=0),
     session: Session = Depends(get_session),
@@ -252,7 +307,14 @@ def official_detail(
 
     positions = list(session.exec(select(Position).where(Position.official_id == official.id)))
     edus = list(session.exec(select(EducationRecord).where(EducationRecord.official_id == official.id)))
-    inst_ids = {p.institution_id for p in positions} | {e.institution_id for e in edus}
+    acts_raw = list(
+        session.exec(select(ActivityEvent).where(ActivityEvent.official_id == official.id).order_by(ActivityEvent.id.desc()))
+    )
+    inst_ids = (
+        {p.institution_id for p in positions}
+        | {e.institution_id for e in edus}
+        | {a.institution_id for a in acts_raw if a.institution_id}
+    )
     inst_map = (
         {i.id: i for i in session.exec(select(Institution).where(Institution.id.in_(list(inst_ids))))}
         if inst_ids
@@ -272,13 +334,24 @@ def official_detail(
             past_positions.append(entry)
 
     educations = [{"edu": e, "institution": inst_map.get(e.institution_id)} for e in edus]
-    network = ego_network(session, official.id)
+    party_history = list(
+        session.exec(select(PartyMembership).where(PartyMembership.official_id == official.id).order_by(PartyMembership.id.desc()))
+    )
+    activities = [{"event": a, "institution": inst_map.get(a.institution_id) if a.institution_id else None} for a in acts_raw]
+    network = ego_network(session, official.id, max_hops=hops)
 
     item_links = list(session.exec(select(CuratedItemOfficial).where(CuratedItemOfficial.official_id == official.id)))
     item_ids = [lnk.item_id for lnk in item_links]
     news_items = (
         list(session.exec(select(CuratedItem).where(CuratedItem.id.in_(item_ids)).order_by(CuratedItem.id.desc()).limit(15)))
         if item_ids
+        else []
+    )
+    gkg_links = list(session.exec(select(GkgArticleOfficial).where(GkgArticleOfficial.official_id == official.id)))
+    gkg_ids = [lnk.article_id for lnk in gkg_links]
+    gdelt_articles = (
+        list(session.exec(select(GkgArticle).where(GkgArticle.id.in_(gkg_ids)).order_by(GkgArticle.id.desc()).limit(10)))
+        if gkg_ids
         else []
     )
     sentiment_summary = {
@@ -288,11 +361,14 @@ def official_detail(
         "total": len(news_items),
     }
 
+    og_desc = official.summary or f"Source-attributed profile, career history, and relationships for {official.name}."
     return templates.TemplateResponse(
         request,
         "official_detail.html",
         {
             "title": f"{official.name} — Gov Insights",
+            "og_title": f"{official.name} — Gov Insights Nigeria",
+            "og_description": og_desc[:200],
             "active_nav": "officials",
             "official": official,
             "state": state,
@@ -301,8 +377,12 @@ def official_detail(
             "past_positions": past_positions,
             "unknown_positions": unknown_positions,
             "educations": educations,
+            "party_history": party_history,
+            "activities": activities,
             "network": network,
+            "max_hops": hops,
             "news_items": news_items,
+            "gdelt_articles": gdelt_articles,
             "sentiment_summary": sentiment_summary,
             "alert_saved": bool(alert_saved),
             "correction_saved": bool(correction_saved),
@@ -315,6 +395,7 @@ def official_follow_post(
     slug: str,
     email: str = Form(default=""),
     keyword: str = Form(default=""),
+    _: None = Depends(rate_limit("follow")),
     session: Session = Depends(get_session),
 ):
     official = session.exec(select(Official).where(Official.slug == slug)).first()
@@ -333,6 +414,7 @@ def official_correction_post(
     evidence_url: str = Form(default=""),
     submitter_name: str = Form(default=""),
     submitter_email: str = Form(default=""),
+    _: None = Depends(rate_limit("correction")),
     session: Session = Depends(get_session),
 ):
     official = session.exec(select(Official).where(Official.slug == slug)).first()
@@ -502,14 +584,20 @@ def institutions_directory(
     request: Request,
     kind: str = Query(default=""),
     q: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
     session: Session = Depends(get_session),
 ):
-    stmt = select(Institution).where(Institution.active == True)  # noqa: E712
+    stmt = select(Institution).where(Institution.active == True)
     if kind.strip():
         stmt = stmt.where(Institution.kind == kind.strip())
     if q.strip():
         stmt = stmt.where(Institution.name.ilike(f"%{q.strip()}%"))
-    items = list(session.exec(stmt.order_by(Institution.name).limit(200)))
+    all_items = list(session.exec(stmt.order_by(Institution.name)))
+    total = len(all_items)
+    total_pages = max(1, math.ceil(total / PAGE_SIZE))
+    safe_page = min(page, total_pages)
+    start = (safe_page - 1) * PAGE_SIZE
+    items = all_items[start : start + PAGE_SIZE]
     return templates.TemplateResponse(
         request,
         "institutions.html",
@@ -517,6 +605,10 @@ def institutions_directory(
             "title": "Institutions, Courts & Schools — Gov Insights",
             "active_nav": "institutions",
             "institutions": items,
+            "page": safe_page,
+            "per_page": PAGE_SIZE,
+            "total": total,
+            "total_pages": total_pages,
             "kind": kind,
             "q": q,
             "kinds": INSTITUTION_KIND_CHOICES,
@@ -635,7 +727,9 @@ def moves_rss(session: Session = Depends(get_session)):
         ET.SubElement(item, "link").text = _xml_text(m.source_url or f"/officials/{off.slug if off else ''}")
         ET.SubElement(item, "description").text = _xml_text(m.source_excerpt or m.source_name)
         dt = m.created_at if isinstance(m.created_at, datetime) else utcnow()
-        ET.SubElement(item, "pubDate").text = format_datetime(dt.replace(tzinfo=timezone.utc))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ET.SubElement(item, "pubDate").text = format_datetime(dt)
 
     return Response(content=ET.tostring(rss, encoding="utf-8", xml_declaration=True), media_type="application/rss+xml")
 
@@ -650,7 +744,7 @@ def connections_finder(
     officials = list(
         session.exec(
             select(Official)
-            .where(Official.active == True, Official.publication_status == "verified")  # noqa: E712
+            .where(Official.active == True, Official.publication_status == "verified")
             .order_by(Official.name)
         )
     )
@@ -663,6 +757,11 @@ def connections_finder(
         if (official_a and official_b and official_a.id and official_b.id)
         else []
     )
+    shared = (
+        shared_connections(session, official_a.id, official_b.id)
+        if (official_a and official_b and official_a.id and official_b.id)
+        else None
+    )
     return templates.TemplateResponse(
         request,
         "connections.html",
@@ -673,9 +772,46 @@ def connections_finder(
             "official_a": official_a,
             "official_b": official_b,
             "paths": paths,
+            "shared": shared,
             "searched": searched,
         },
     )
+
+
+@router.get("/admin/login", response_class=HTMLResponse)
+def admin_login_page(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "admin_login.html",
+        {"title": "Admin Sign In — Gov Insights", "active_nav": "admin", "error": None},
+    )
+
+
+@router.post("/admin/login")
+def admin_login_post(request: Request, api_key: str = Form(default="")):
+    if not verify_admin_key(api_key.strip()):
+        return templates.TemplateResponse(
+            request,
+            "admin_login.html",
+            {"title": "Admin Sign In — Gov Insights", "active_nav": "admin", "error": "Invalid admin API key."},
+            status_code=401,
+        )
+    resp = RedirectResponse("/admin", status_code=303)
+    resp.set_cookie(
+        key=ADMIN_COOKIE_NAME,
+        value=api_key.strip(),
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@router.post("/admin/logout")
+def admin_logout():
+    resp = RedirectResponse("/admin/login", status_code=303)
+    resp.delete_cookie(ADMIN_COOKIE_NAME, path="/")
+    return resp
 
 
 @router.get("/admin", response_class=HTMLResponse)
@@ -697,6 +833,15 @@ def admin_console(
     ]
     sources = list(session.exec(select(Source).order_by(Source.name)))
     recent_runs = list(session.exec(select(OperationalRun).order_by(OperationalRun.id.desc()).limit(10)))
+    officials_list = sorted(
+        [o for o in off_map.values() if o.publication_status == "verified"],
+        key=lambda o: o.name,
+    )
+    institutions_list = sorted(inst_map.values(), key=lambda i: i.name)
+    states_list = sorted(
+        list(session.exec(select(AdminRegion).where(AdminRegion.kind == "state"))),
+        key=lambda r: r.name,
+    )
 
     return templates.TemplateResponse(
         request,
@@ -710,9 +855,202 @@ def admin_console(
             "sources": sources,
             "retirement_alerts": judicial_retirement_alerts(session),
             "recent_runs": recent_runs,
+            "officials_list": officials_list,
+            "institutions_list": institutions_list[:200],
+            "states_list": states_list,
             "action_message": msg or None,
         },
     )
+
+
+@router.post("/admin/officials/add")
+def admin_add_official(
+    name: str = Form(...),
+    title: str = Form(default=""),
+    institution_slug: str = Form(default=""),
+    branch: str = Form(default="executive"),
+    state_slug: str = Form(default=""),
+    party_slug: str = Form(default=""),
+    birth_year: str = Form(default=""),
+    source_name: str = Form(default="Operator Entry"),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    clean_name, honorifics = strip_honorifics(name.strip())
+    norm = normalize_name(name)
+    if not clean_name or not norm:
+        return RedirectResponse("/admin?msg=" + quote_plus("Official name is required"), status_code=303)
+
+    existing = session.exec(select(Official).where(Official.normalized_name == norm)).first()
+    state_reg = session.exec(select(AdminRegion).where(AdminRegion.slug == state_slug.strip())).first() if state_slug.strip() else None
+    b_year = int(birth_year) if birth_year.strip().isdigit() else None
+
+    if existing:
+        off = existing
+    else:
+        base_slug = official_slug(name)
+        slug = base_slug
+        idx = 2
+        while session.exec(select(Official).where(Official.slug == slug)).first():
+            slug = f"{base_slug}-{idx}"
+            idx += 1
+        off = Official(
+            slug=slug,
+            name=clean_name,
+            normalized_name=norm,
+            honorifics=", ".join(honorifics) if honorifics else None,
+            state_region_id=state_reg.id if state_reg else None,
+            party_slug=party_slug.strip() or None,
+            birth_year=b_year,
+            publication_status="verified",
+        )
+        session.add(off)
+        session.flush()
+
+    if title.strip() and institution_slug.strip():
+        inst = session.exec(select(Institution).where(Institution.slug == institution_slug.strip())).first()
+        if inst and inst.id is not None and off.id is not None:
+            session.add(
+                Position(
+                    official_id=off.id,
+                    institution_id=inst.id,
+                    title=title.strip(),
+                    branch=branch or "executive",
+                    temporal_status="current",
+                    temporal_basis="owner",
+                    source_name=source_name.strip() or "Operator Entry",
+                    source_url=source_url.strip() or None,
+                    last_confirmed_at=utcnow(),
+                )
+            )
+    session.commit()
+    return RedirectResponse("/admin?msg=" + quote_plus(f"Saved official {off.name}"), status_code=303)
+
+
+@router.post("/admin/relations/add")
+def admin_add_relation(
+    official_a_slug: str = Form(...),
+    official_b_slug: str = Form(...),
+    relation: str = Form(default="grew_up_together"),
+    context_label: str = Form(...),
+    source_url: str = Form(default=""),
+    reason: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    off_a = session.exec(select(Official).where(Official.slug == official_a_slug.strip())).first()
+    off_b = session.exec(select(Official).where(Official.slug == official_b_slug.strip())).first()
+    if not off_a or not off_b or off_a.id == off_b.id or off_a.id is None or off_b.id is None:
+        return RedirectResponse("/admin?msg=" + quote_plus("Select two distinct officials"), status_code=303)
+
+    lo, hi = sorted((off_a.id, off_b.id))
+    key = relation_key(lo, hi, relation.strip(), "source", None)
+    existing = session.exec(select(OfficialRelation).where(OfficialRelation.relation_key == key)).first()
+    ev = json.dumps([{"kind": "owner_verified", "note": reason.strip(), "source_url": source_url.strip()}])
+    if existing:
+        existing.context_label = context_label.strip()
+        existing.source_url = source_url.strip() or None
+        existing.evidence = ev
+        existing.method = "owner"
+        existing.confidence = 0.95
+        existing.status = "shown"
+        existing.reason = reason.strip() or None
+        session.add(existing)
+    else:
+        session.add(
+            OfficialRelation(
+                relation_key=key,
+                official_a_id=lo,
+                official_b_id=hi,
+                relation=relation.strip(),
+                context_kind="source",
+                context_label=context_label.strip(),
+                temporal_status="historical",
+                evidence=ev,
+                source_url=source_url.strip() or None,
+                method="owner",
+                confidence=0.95,
+                status="shown",
+                reason=reason.strip() or None,
+            )
+        )
+    session.commit()
+    return RedirectResponse("/admin?msg=" + quote_plus(f"Saved relationship: {off_a.name} <-> {off_b.name}"), status_code=303)
+
+
+@router.post("/admin/activities/add")
+def admin_add_activity(
+    official_slug_val: str = Form(..., alias="official_slug"),
+    kind: str = Form(default="other"),
+    status: str = Form(default="reported"),
+    title: str = Form(...),
+    event_date: str = Form(default=""),
+    source_name: str = Form(...),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    off = session.exec(select(Official).where(Official.slug == official_slug_val.strip())).first()
+    if not off or off.id is None:
+        return RedirectResponse("/admin?msg=" + quote_plus("Official not found"), status_code=303)
+    parsed_date = None
+    if event_date.strip():
+        try:
+            parsed_date = date.fromisoformat(event_date.strip())
+        except ValueError:
+            parsed_date = None
+    session.add(
+        ActivityEvent(
+            official_id=off.id,
+            kind=kind.strip() or "other",
+            status=status.strip() or "reported",
+            title=title.strip()[:300],
+            event_date=parsed_date,
+            source_name=source_name.strip(),
+            source_url=source_url.strip() or None,
+        )
+    )
+    session.commit()
+    return RedirectResponse("/admin?msg=" + quote_plus(f"Added activity for {off.name}"), status_code=303)
+
+
+@router.post("/admin/officials/merge")
+def admin_merge_officials(
+    source_slug: str = Form(...),
+    target_slug: str = Form(...),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    src = session.exec(select(Official).where(Official.slug == source_slug.strip())).first()
+    tgt = session.exec(select(Official).where(Official.slug == target_slug.strip())).first()
+    if not src or not tgt or src.id is None or tgt.id is None:
+        return RedirectResponse("/admin?msg=" + quote_plus("Source or target official not found"), status_code=303)
+    try:
+        summary = merge_officials(session, src.id, tgt.id)
+        msg = f"Merged {src.name} into {tgt.name}: {json.dumps(summary)}"
+    except MergeError as exc:
+        msg = str(exc)
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/import/csv")
+def admin_import_csv(
+    csv_text: str = Form(...),
+    default_source_name: str = Form(default="Official Roster"),
+    default_source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    summary = import_officials_csv(
+        session,
+        csv_text,
+        default_source_name=default_source_name,
+        default_source_url=default_source_url,
+    )
+    reconcile_temporal(session)
+    reconcile_relationships(session)
+    return RedirectResponse("/admin?msg=" + quote_plus(f"CSV Import: {json.dumps(summary)}"), status_code=303)
 
 
 @router.post("/admin/moves/{move_id}/approve")
@@ -724,7 +1062,7 @@ def admin_approve_move(move_id: int, _: None = Depends(require_admin), session: 
         msg = f"Approved move #{move_id}"
     except MoveError as exc:
         msg = str(exc)
-    return RedirectResponse(f"/admin?msg={msg}", status_code=303)
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
 
 
 @router.post("/admin/moves/{move_id}/reject")
@@ -734,7 +1072,7 @@ def admin_reject_move(move_id: int, _: None = Depends(require_admin), session: S
         msg = f"Rejected move #{move_id}"
     except MoveError as exc:
         msg = str(exc)
-    return RedirectResponse(f"/admin?msg={msg}", status_code=303)
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
 
 
 @router.post("/admin/corrections/{correction_id}/accept")
@@ -757,26 +1095,30 @@ def admin_reject_correction(
 def admin_reconcile_relations(_: None = Depends(require_admin), session: Session = Depends(get_session)):
     reconcile_temporal(session)
     summary = reconcile_relationships(session)
-    return RedirectResponse(f"/admin?msg=Reconciled+relationships:+{json.dumps(summary)}", status_code=303)
+    return RedirectResponse("/admin?msg=" + quote_plus(f"Reconciled relationships: {json.dumps(summary)}"), status_code=303)
+
+
+@router.post("/admin/jobs/sync-wikidata")
+def admin_sync_wikidata(
+    limit: int = Form(default=30),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        summary = sync_wikidata_batch(session, limit=max(1, min(limit, 100)))
+        reconcile_temporal(session)
+        reconcile_relationships(session)
+        msg = f"Wikidata sync: {json.dumps(summary)}"
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Wikidata sync failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
 
 
 @router.post("/admin/jobs/run-curation")
 def admin_run_curation(_: None = Depends(require_admin), session: Session = Depends(get_session)):
-    run = OperationalRun(job_name="manual_curation", status="running")
-    session.add(run)
-    session.commit()
-    session.refresh(run)
     try:
         summary = run_all_curation(session)
-        run.status = "success"
-        run.finished_at = utcnow()
-        run.summary_json = json.dumps(summary)
-        msg = "Curation+cycle+completed"
-    except Exception as exc:
-        run.status = "failed"
-        run.finished_at = utcnow()
-        run.error = str(exc)[:300]
-        msg = f"Curation+failed:+{exc}"
-    session.add(run)
-    session.commit()
-    return RedirectResponse(f"/admin?msg={msg}", status_code=303)
+        msg = f"Curation cycle {summary.get('status', 'done')}"
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Curation failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)

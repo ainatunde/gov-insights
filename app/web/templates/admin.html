@@ -23,6 +23,26 @@
         Reconcile Relations
       </button>
     </form>
+    <form action="/admin/jobs/sync-wikidata" method="post" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white p-1 shadow-xs">
+      <label for="wikidata-limit" class="sr-only">Wikidata sync limit</label>
+      <input
+        id="wikidata-limit"
+        name="limit"
+        type="number"
+        min="1"
+        max="500"
+        value="50"
+        class="w-16 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs tabular-nums text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none"
+      />
+      <button type="submit" class="rounded-md bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors">
+        Sync Wikidata Officials
+      </button>
+    </form>
+    <form action="/admin/logout" method="post">
+      <button type="submit" class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors">
+        Logout
+      </button>
+    </form>
   </div>
 </div>
 
@@ -233,5 +253,236 @@
     <p class="mt-3 text-xs text-slate-500">No operational runs logged yet.</p>
     {% endif %}
   </section>
+</div>
+
+<!-- Editorial Curation & Ingestion Tools (v2) -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Add Verified Official -->
+  <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+    <h2 class="text-base font-bold text-slate-900">Add Verified Official</h2>
+    <p class="mt-1 text-xs text-slate-600">Publish a verified official and primary corroborated office directly to the registry.</p>
+    <form action="/admin/officials/add" method="post" class="mt-4 space-y-3">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label for="add-off-name" class="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+          <input id="add-off-name" name="name" type="text" required placeholder="e.g. Amina Mohammed" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-off-title" class="block text-xs font-semibold text-slate-700 mb-1">Office Title</label>
+          <input id="add-off-title" name="title" type="text" required placeholder="e.g. Minister of Finance" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label for="add-off-inst" class="block text-xs font-semibold text-slate-700 mb-1">Institution Slug</label>
+          <input id="add-off-inst" name="institution_slug" type="text" required placeholder="e.g. federal-ministry-of-finance" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-off-branch" class="block text-xs font-semibold text-slate-700 mb-1">Branch</label>
+          <select id="add-off-branch" name="branch" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+            <option value="executive">Executive</option>
+            <option value="legislative">Legislative</option>
+            <option value="judicial">Judicial</option>
+            <option value="local_government">Local Government</option>
+            <option value="agency">Agency</option>
+            <option value="party">Political Party</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label for="add-off-state" class="block text-xs font-semibold text-slate-700 mb-1">State Slug</label>
+          <input id="add-off-state" name="state_slug" type="text" placeholder="e.g. lagos" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-off-party" class="block text-xs font-semibold text-slate-700 mb-1">Party Slug</label>
+          <input id="add-off-party" name="party_slug" type="text" placeholder="e.g. apc, pdp, lp" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-off-birth" class="block text-xs font-semibold text-slate-700 mb-1">Birth Year</label>
+          <input id="add-off-birth" name="birth_year" type="number" min="1900" max="2010" placeholder="e.g. 1962" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label for="add-off-src-name" class="block text-xs font-semibold text-slate-700 mb-1">Source Name</label>
+          <input id="add-off-src-name" name="source_name" type="text" required placeholder="e.g. Federal Gazette" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-off-src-url" class="block text-xs font-semibold text-slate-700 mb-1">Source URL</label>
+          <input id="add-off-src-url" name="source_url" type="url" placeholder="https://..." class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+      </div>
+
+      <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Add Verified Official
+      </button>
+    </form>
+  </section>
+
+  <!-- Add Owner-Verified Relationship -->
+  <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+    <h2 class="text-base font-bold text-slate-900">Add Owner-Verified Relationship</h2>
+    <p class="mt-1 text-xs text-slate-600">Record a manually corroborated tie between two officials with source attribution.</p>
+    <form action="/admin/relations/add" method="post" class="mt-4 space-y-3">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label for="add-rel-a" class="block text-xs font-semibold text-slate-700 mb-1">First Official Slug</label>
+          <input id="add-rel-a" name="official_a_slug" type="text" required placeholder="e.g. bola-tinubu" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-rel-b" class="block text-xs font-semibold text-slate-700 mb-1">Second Official Slug</label>
+          <input id="add-rel-b" name="official_b_slug" type="text" required placeholder="e.g. kashim-shettima" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label for="add-rel-type" class="block text-xs font-semibold text-slate-700 mb-1">Relation Type</label>
+          <select id="add-rel-type" name="relation" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+            <option value="worked_together">Worked Together</option>
+            <option value="served_in_same_cabinet">Served in Same Cabinet</option>
+            <option value="served_on_same_bench">Served on Same Bench</option>
+            <option value="served_on_same_committee">Same Legislative Committee</option>
+            <option value="same_law_school_cohort">Nigerian Law School Cohort</option>
+            <option value="same_school_cohort">School Classmates / Cohort</option>
+            <option value="same_school_alumni">Same School Alumni</option>
+            <option value="same_lga_cohort">Same LGA &amp; Birth Cohort</option>
+            <option value="grew_up_together">Grew Up Together</option>
+            <option value="appointed_by">Appointed By</option>
+            <option value="deputy_to">Principal &amp; Deputy</option>
+            <option value="family_of">Family Tie</option>
+            <option value="party_ally">Party Colleague</option>
+          </select>
+        </div>
+        <div>
+          <label for="add-rel-ctx" class="block text-xs font-semibold text-slate-700 mb-1">Context Label</label>
+          <input id="add-rel-ctx" name="context_label" type="text" required placeholder="e.g. Federal Executive Council 2023" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label for="add-rel-url" class="block text-xs font-semibold text-slate-700 mb-1">Source URL</label>
+          <input id="add-rel-url" name="source_url" type="url" placeholder="https://..." class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-rel-reason" class="block text-xs font-semibold text-slate-700 mb-1">Verification Reason</label>
+          <input id="add-rel-reason" name="reason" type="text" placeholder="Editorial note or gazette reference" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+      </div>
+
+      <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Add Owner-Verified Relationship
+      </button>
+    </form>
+  </section>
+
+  <!-- Add Civic Activity Event -->
+  <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+    <h2 class="text-base font-bold text-slate-900">Add Civic Activity Event</h2>
+    <p class="mt-1 text-xs text-slate-600">Log a bill, legislative hearing, court ruling, tribunal matter, or probe for an official.</p>
+    <form action="/admin/activities/add" method="post" class="mt-4 space-y-3">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label for="add-act-slug" class="block text-xs font-semibold text-slate-700 mb-1">Official Slug</label>
+          <input id="add-act-slug" name="official_slug" type="text" required placeholder="e.g. godswill-akpabio" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-act-kind" class="block text-xs font-semibold text-slate-700 mb-1">Kind</label>
+          <select id="add-act-kind" name="kind" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+            <option value="bill">Bill</option>
+            <option value="hearing">Hearing</option>
+            <option value="ruling">Ruling</option>
+            <option value="tribunal">Tribunal</option>
+            <option value="probe">Probe</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+        <div>
+          <label for="add-act-status" class="block text-xs font-semibold text-slate-700 mb-1">Status</label>
+          <input id="add-act-status" name="status" type="text" required value="reported" placeholder="e.g. reported, passed, pending" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="sm:col-span-2">
+          <label for="add-act-title" class="block text-xs font-semibold text-slate-700 mb-1">Event Title</label>
+          <input id="add-act-title" name="title" type="text" required placeholder="e.g. Tax Reform Bill Sponsor" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-act-date" class="block text-xs font-semibold text-slate-700 mb-1">Event Date</label>
+          <input id="add-act-date" name="event_date" type="date" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label for="add-act-src-name" class="block text-xs font-semibold text-slate-700 mb-1">Source Name</label>
+          <input id="add-act-src-name" name="source_name" type="text" required placeholder="e.g. National Assembly Votes" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+        <div>
+          <label for="add-act-src-url" class="block text-xs font-semibold text-slate-700 mb-1">Source URL</label>
+          <input id="add-act-src-url" name="source_url" type="url" placeholder="https://..." class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+        </div>
+      </div>
+
+      <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Add Civic Activity Event
+      </button>
+    </form>
+  </section>
+
+  <!-- Merge Duplicate Officials & Bulk CSV Importer -->
+  <div class="lg:col-span-6 space-y-6">
+    <!-- Merge Duplicate Officials -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <h2 class="text-base font-bold text-slate-900">Merge Duplicate Officials</h2>
+      <p class="mt-1 text-xs text-slate-600">Consolidate positions, education, party history, and relationships from a duplicate profile into the canonical record.</p>
+      <form action="/admin/officials/merge" method="post" class="mt-4 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="merge-source" class="block text-xs font-semibold text-slate-700 mb-1">Duplicate Source Slug</label>
+            <input id="merge-source" name="source_slug" type="text" required placeholder="e.g. duplicate-slug" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="merge-target" class="block text-xs font-semibold text-slate-700 mb-1">Canonical Target Slug</label>
+            <input id="merge-target" name="target_slug" type="text" required placeholder="e.g. canonical-slug" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <button type="submit" class="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs sm:text-sm font-semibold text-amber-900 hover:bg-amber-100 transition-colors">
+          Merge Duplicate Officials
+        </button>
+      </form>
+    </section>
+
+    <!-- Bulk CSV Importer -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
+      <h2 class="text-base font-bold text-slate-900">Bulk CSV Importer</h2>
+      <p class="mt-1 text-xs text-slate-600">Paste source-attributed CSV rows (officials, positions, education, party history) with default citation fallback.</p>
+      <form action="/admin/import/csv" method="post" class="mt-4 space-y-3">
+        <div>
+          <label for="bulk-csv-text" class="block text-xs font-semibold text-slate-700 mb-1">CSV Payload</label>
+          <textarea id="bulk-csv-text" name="csv_text" rows="5" required placeholder="name,title,institution,branch,state,party,started_on,source_name,source_url" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"></textarea>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="bulk-src-name" class="block text-xs font-semibold text-slate-700 mb-1">Default Source Name</label>
+            <input id="bulk-src-name" name="default_source_name" type="text" required placeholder="e.g. Official Gazette Import" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="bulk-src-url" class="block text-xs font-semibold text-slate-700 mb-1">Default Source URL</label>
+            <input id="bulk-src-url" name="default_source_url" type="url" placeholder="https://..." class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Import CSV Rows
+        </button>
+      </form>
+    </section>
+  </div>
 </div>
 {% endblock %}

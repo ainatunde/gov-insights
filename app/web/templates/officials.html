@@ -9,9 +9,15 @@
     <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Nigerian Public Officials</h1>
     <p class="mt-1 text-sm text-slate-600">Search executives, legislators, federal &amp; state judges, and local government leaders.</p>
   </div>
-  <span class="inline-flex items-center self-start rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
-    {{ officials|length }} result{{ '' if officials|length == 1 else 's' }}
-  </span>
+  <div class="flex flex-wrap items-center gap-2 self-start">
+    <a href="/export/officials.csv" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-xs hover:border-emerald-300 hover:bg-emerald-50 transition-colors">
+      Export CSV
+    </a>
+    <span class="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {% set total_count = total if total is defined else officials|length %}
+      {{ total_count }} result{{ '' if total_count == 1 else 's' }}
+    </span>
+  </div>
 </div>
 
 <!-- Filter Bar -->
@@ -138,6 +144,47 @@
     </article>
   {% endfor %}
 </div>
+
+<!-- Pagination Bar -->
+{% set cur_page = page|default(1) %}
+{% set pages = total_pages|default(1) %}
+{% set total_count = total|default(officials|length) %}
+{% set limit_per_page = per_page|default(officials|length) %}
+{% set base_qs = 'q=' ~ ((q|default(''))|urlencode) ~ '&branch=' ~ ((branch|default(''))|urlencode) ~ '&status_filter=' ~ ((status_filter|default('all'))|urlencode) ~ '&state_slug=' ~ ((state_slug|default(''))|urlencode) %}
+{% if total_count > 0 or pages > 1 %}
+<nav class="mt-6 flex flex-col sm:flex-row items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-xs" aria-label="Officials pagination">
+  <p class="text-slate-600 tabular-nums">
+    Page <strong class="text-slate-900">{{ cur_page }}</strong> of <strong class="text-slate-900">{{ pages }}</strong>
+    <span class="mx-1.5 text-slate-300">·</span>
+    <span>{{ total_count }} total ({{ limit_per_page }} per page)</span>
+  </p>
+  {% if pages > 1 %}
+  <div class="flex flex-wrap items-center gap-1.5">
+    {% if cur_page > 1 %}
+    <a href="/officials?{{ base_qs }}&amp;page={{ cur_page - 1 }}" class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-700">&larr; Previous</a>
+    {% else %}
+    <span class="rounded-lg border border-slate-100 bg-slate-50 px-3 py-1.5 font-medium text-slate-400 cursor-not-allowed">&larr; Previous</span>
+    {% endif %}
+
+    {% set start_p = 1 if cur_page - 2 < 1 else cur_page - 2 %}
+    {% set end_p = pages if cur_page + 2 > pages else cur_page + 2 %}
+    {% for p_num in range(start_p, end_p + 1) %}
+      {% if p_num == cur_page %}
+      <span class="rounded-lg border border-emerald-600 bg-emerald-700 px-2.5 py-1.5 font-semibold tabular-nums text-white">{{ p_num }}</span>
+      {% else %}
+      <a href="/officials?{{ base_qs }}&amp;page={{ p_num }}" class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium tabular-nums text-slate-700 hover:border-emerald-300 hover:text-emerald-700">{{ p_num }}</a>
+      {% endif %}
+    {% endfor %}
+
+    {% if cur_page < pages %}
+    <a href="/officials?{{ base_qs }}&amp;page={{ cur_page + 1 }}" class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-700">Next &rarr;</a>
+    {% else %}
+    <span class="rounded-lg border border-slate-100 bg-slate-50 px-3 py-1.5 font-medium text-slate-400 cursor-not-allowed">Next &rarr;</span>
+    {% endif %}
+  </div>
+  {% endif %}
+</nav>
+{% endif %}
 {% else %}
 <div class="mt-8 rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center shadow-xs">
   <h2 class="text-base font-semibold text-slate-900">No officials matched your filters</h2>

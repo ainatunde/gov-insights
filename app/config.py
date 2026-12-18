@@ -35,6 +35,14 @@ class Settings(BaseSettings):
     enable_scheduler: bool = False
     anthropic_api_key: str = ""
 
+    # Optional SMTP for alert email delivery (falls back to queued in-DB when unset)
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "alerts@gov-insights.ng"
+    rate_limit_per_minute: int = 30
+
 
 @lru_cache
 def get_settings() -> Settings:

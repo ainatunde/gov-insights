@@ -78,6 +78,18 @@ OFFICIAL_RELATIONS = (
     "party_ally",
 )
 RELATION_CONTEXT_KINDS = ("institution", "school", "court", "lga", "hometown", "move", "source")
+ACTIVITY_KINDS = ("bill", "hearing", "ruling", "tribunal", "probe", "declaration", "statement", "other")
+ACTIVITY_STATUSES = (
+    "introduced",
+    "passed",
+    "ongoing",
+    "allegation",
+    "charged",
+    "acquitted",
+    "convicted",
+    "concluded",
+    "reported",
+)
 
 
 class SourceType(str, Enum):
@@ -356,3 +368,45 @@ class OperationalRun(SQLModel, table=True):
     finished_at: datetime | None = None
     summary_json: str = Field(default="{}")
     error: str | None = None
+
+
+class PartyMembership(SQLModel, table=True):
+    """Dated political party affiliation / cross-carpeting history."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    official_id: int = Field(foreign_key="official.id", index=True)
+    party_slug: str = Field(index=True)
+    party_institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    started_on: date | None = Field(default=None, index=True)
+    ended_on: date | None = Field(default=None, index=True)
+    source_name: str
+    source_url: str | None = None
+    note: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ActivityEvent(SQLModel, table=True):
+    """Structured civic activity: bills, hearings, rulings, tribunals, probes."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    official_id: int = Field(foreign_key="official.id", index=True)
+    institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    kind: str = Field(default="other", index=True)
+    status: str = Field(default="reported", index=True)
+    title: str
+    summary: str | None = None
+    event_date: date | None = Field(default=None, index=True)
+    source_name: str
+    source_url: str | None = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class GkgArticleOfficial(SQLModel, table=True):
+    """Links GDELT GKG articles to tracked officials."""
+
+    __table_args__ = (UniqueConstraint("article_id", "official_id", name="uq_gkg_official"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    article_id: int = Field(foreign_key="gkgarticle.id", index=True)
+    official_id: int = Field(foreign_key="official.id", index=True)
+    created_at: datetime = Field(default_factory=utcnow)

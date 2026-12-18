@@ -1,10 +1,17 @@
-"""Subscription & alert dispatch service (with SSRF-validated webhooks)."""
+"""Subscription & alert dispatch service (with SSRF-validated webhooks and optional SMTP)."""
 from __future__ import annotations
+
+import logging
+import smtplib
+from email.message import EmailMessage
 
 from sqlmodel import Session, select
 
+from app.config import Settings, get_settings
 from app.models import AlertEvent, AlertSubscription, CuratedItem, CuratedItemOfficial
 from app.net.safe_url import UnsafeUrlError, post_json_public, validate_public_https_url
+
+log = logging.getLogger("alerts.service")
 
 
 def subscribe_official(
@@ -36,10 +43,46 @@ def subscribe_official(
     return sub
 
 
+def _send_alert_email(
+    settings: Settings,
+    *,
+    to_email: str,
+    title: str,
+    body: str,
+    url: str | None,
+) -> None:
+    msg = EmailMessage()
+    msg["Subject"] = f"[Gov Insights] {title}"
+    msg["From"] = settings.smtp_from
+    msg["To"] = to_email
+    lines = [body]
+    if url:
+        lines.append(f"\nSource: {url}")
+    msg.set_content("\n".join(lines))
+
+    smtp = smtplib.SMTP(settings.smtp_host.strip(), settings.smtp_port, timeout=10)
+    try:
+        if settings.smtp_port == 587:
+            smtp.ehlo()
+            smtp.starttls()
+            smtp.ehlo()
+        if settings.smtp_user:
+            smtp.login(settings.smtp_user, settings.smtp_password)
+        smtp.send_message(msg)
+    finally:
+        try:
+            smtp.quit()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def dispatch_alerts_for_recent_items(session: Session, *, limit: int = 50) -> dict[str, int]:
     subs = list(session.exec(select(AlertSubscription).where(AlertSubscription.active == True)))  # noqa: E712
     if not subs:
         return {"queued": 0, "sent": 0}
+
+    settings = get_settings()
+    smtp_configured = bool((settings.smtp_host or "").strip())
 
     recent_items = list(session.exec(select(CuratedItem).order_by(CuratedItem.id.desc()).limit(limit)))
     links = list(
@@ -76,13 +119,27 @@ def dispatch_alerts_for_recent_items(session: Session, *, limit: int = 50) -> di
                 url=item.url,
                 status="queued",
             )
+            sent_ok = False
+            failed = False
             if sub.webhook_url:
                 try:
                     post_json_public(sub.webhook_url, {"title": ev.title, "url": ev.url})
-                    ev.status = "sent"
-                    sent += 1
-                except (UnsafeUrlError, Exception):
-                    ev.status = "failed"
+                    sent_ok = True
+                except (UnsafeUrlError, Exception):  # noqa: BLE001
+                    failed = True
+            if sub.email and smtp_configured:
+                try:
+                    _send_alert_email(settings, to_email=sub.email, title=ev.title, body=ev.body, url=ev.url)
+                    sent_ok = True
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("SMTP alert delivery failed for %s: %s", sub.email, exc)
+                    failed = True
+
+            if sent_ok and not failed:
+                ev.status = "sent"
+                sent += 1
+            elif failed:
+                ev.status = "failed"
             session.add(ev)
             queued += 1
 
