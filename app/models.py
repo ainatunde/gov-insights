@@ -78,6 +78,7 @@ OFFICIAL_RELATIONS = (
     "party_ally",
 )
 RELATION_CONTEXT_KINDS = ("institution", "school", "court", "lga", "hometown", "move", "source")
+EVIDENCE_TIERS = ("documented", "overlapping_service", "shared_attribute")
 ACTIVITY_KINDS = ("bill", "hearing", "ruling", "tribunal", "probe", "declaration", "statement", "other")
 ACTIVITY_STATUSES = (
     "introduced",
@@ -176,6 +177,8 @@ class Position(SQLModel, table=True):
     official_id: int = Field(foreign_key="official.id", index=True)
     institution_id: int = Field(foreign_key="institution.id", index=True)
     title: str = Field(index=True)
+    seat_slug: str | None = Field(default=None, index=True)
+    is_acting: bool = Field(default=False, index=True)
     branch: str = Field(default="executive", index=True)
     mandate_kind: str = Field(default="appointed", index=True)
     started_on: date | None = Field(default=None, index=True)
@@ -196,6 +199,8 @@ class OfficeMove(SQLModel, table=True):
     from_position_id: int | None = Field(default=None, foreign_key="position.id", index=True)
     to_institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
     to_title: str | None = None
+    to_seat_slug: str | None = Field(default=None, index=True)
+    to_is_acting: bool = Field(default=False)
     to_branch: str | None = None
     to_mandate_kind: str = Field(default="appointed")
     move_kind: str = Field(default="appointment", index=True)
@@ -243,6 +248,7 @@ class OfficialRelation(SQLModel, table=True):
     official_a_id: int = Field(foreign_key="official.id", index=True)
     official_b_id: int = Field(foreign_key="official.id", index=True)
     relation: str = Field(index=True)
+    evidence_tier: str = Field(default="overlapping_service", index=True)
     context_kind: str = Field(index=True)
     context_id: int | None = Field(default=None, index=True)
     context_label: str = ""

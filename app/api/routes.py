@@ -21,6 +21,7 @@ from app.models import (
     PartyMembership,
     Position,
 )
+from app.people.succession import seat_timeline, vacant_seats
 from app.people.temporal import current_clause
 from app.relationships.graph import ego_network, find_paths, shared_connections
 
@@ -152,14 +153,60 @@ def api_connection_path(
     a: str = Query(..., description="Slug of first official"),
     b: str = Query(..., description="Slug of second official"),
     max_hops: int = Query(default=4, ge=1, le=6),
+    include_shared: bool = Query(default=False),
     session: Session = Depends(get_session),
 ):
     off_a = session.exec(select(Official).where(Official.slug == a)).first()
     off_b = session.exec(select(Official).where(Official.slug == b)).first()
     if not off_a or not off_b or off_a.id is None or off_b.id is None:
         raise HTTPException(status_code=404, detail="One or both officials not found")
-    paths = find_paths(session, off_a.id, off_b.id, max_hops=max_hops)
-    return {"from": off_a.slug, "to": off_b.slug, "paths": paths}
+    paths = find_paths(
+        session,
+        off_a.id,
+        off_b.id,
+        max_hops=max_hops,
+        include_shared_attributes=include_shared,
+    )
+    return {"from": off_a.slug, "to": off_b.slug, "include_shared": include_shared, "paths": paths}
+
+
+@router.get("/seats/vacancies")
+def api_seat_vacancies(session: Session = Depends(get_session)):
+    rows = vacant_seats(session)
+    return {
+        "count": len(rows),
+        "items": [
+            {
+                "seat_slug": r["seat_slug"],
+                "title": r["title"],
+                "institution": r["institution"].model_dump() if r["institution"] else None,
+                "last_holder": r["last_holder"].model_dump() if r["last_holder"] else None,
+                "vacated_on": r["vacated_on"].isoformat() if r["vacated_on"] else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get("/seats/{seat_slug}")
+def api_seat_timeline(seat_slug: str, session: Session = Depends(get_session)):
+    data = seat_timeline(session, seat_slug)
+    if not data["holders"]:
+        raise HTTPException(status_code=404, detail="Seat not found")
+    return {
+        "seat_slug": data["seat_slug"],
+        "is_vacant": data["is_vacant"],
+        "institution": data["institution"].model_dump() if data["institution"] else None,
+        "holders": [
+            {
+                "official": h["official"].model_dump(),
+                "position": h["position"].model_dump(),
+                "tenure_days": h["tenure_days"],
+                "is_acting": h["is_acting"],
+            }
+            for h in data["holders"]
+        ],
+    }
 
 
 @router.get("/connections/shared")

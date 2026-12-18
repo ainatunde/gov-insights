@@ -38,6 +38,19 @@ LAW_SCHOOL_KINDS = frozenset({"law_school"})
 SCHOOL_KINDS = frozenset({"school", "university", "law_school", "military_academy"})
 
 
+DOCUMENTED_RELATIONS = frozenset({"appointed_by", "deputy_to", "family_of", "grew_up_together"})
+SHARED_ATTRIBUTE_RELATIONS = frozenset({"same_school_alumni", "same_lga_cohort"})
+
+
+def tier_for_relation(relation: str, method: str = "rule") -> str:
+    """Distinguish documented ties from overlapping service and passive shared attributes."""
+    if method == "owner" or relation in DOCUMENTED_RELATIONS:
+        return "documented"
+    if relation in SHARED_ATTRIBUTE_RELATIONS:
+        return "shared_attribute"
+    return "overlapping_service"
+
+
 def relation_key(a: int, b: int, relation: str, context_kind: str, context_id: int | None) -> str:
     lo, hi = sorted((a, b))
     return f"{lo}:{hi}:{relation}:{context_kind}:{context_id or 0}"
@@ -381,12 +394,14 @@ def reconcile_relationships(session: Session) -> dict[str, int]:
     for key, data in proposed.items():
         ev_json = json.dumps(data["evidence"], ensure_ascii=False)
         row = existing.get(key)
+        tier = tier_for_relation(data["relation"], method="rule")
         if row is None:
             row = OfficialRelation(
                 relation_key=key,
                 official_a_id=data["official_a_id"],
                 official_b_id=data["official_b_id"],
                 relation=data["relation"],
+                evidence_tier=tier,
                 context_kind=data["context_kind"],
                 context_id=data["context_id"],
                 context_label=data["context_label"],
@@ -406,6 +421,7 @@ def reconcile_relationships(session: Session) -> dict[str, int]:
         elif row.method == "owner":
             kept_owner += 1
         else:
+            row.evidence_tier = tier
             row.context_label = data["context_label"]
             row.overlap_start_year = data["overlap_start_year"]
             row.overlap_end_year = data["overlap_end_year"]

@@ -23,7 +23,7 @@ from app.models import (
 )
 from app.people.normalize import normalize_name, official_slug, slugify, strip_honorifics
 from app.people.temporal import classify, mark_deceased
-from app.relationships.inference import relation_key
+from app.relationships.inference import relation_key, tier_for_relation
 
 log = logging.getLogger("curation.wikidata_officials")
 
@@ -393,6 +393,7 @@ def _record_relation(
             official_a_id=lo,
             official_b_id=hi,
             relation=relation,
+            evidence_tier=tier_for_relation(relation, method="wikidata"),
             context_kind=context_kind,
             context_id=context_id,
             context_label=context_label[:200],

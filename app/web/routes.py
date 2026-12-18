@@ -47,6 +47,7 @@ from app.models import (
 from app.people.merge import MergeError, merge_officials
 from app.people.moves import MoveError, approve_move, reject_move
 from app.people.normalize import normalize_name, official_slug, strip_honorifics
+from app.people.succession import predecessors_and_successors
 from app.people.temporal import current_clause, judicial_retirement_alerts, reconcile as reconcile_temporal
 from app.relationships.graph import ego_network, find_paths, shared_connections
 from app.relationships.inference import reconcile_relationships, relation_key
@@ -324,8 +325,13 @@ def official_detail(
     current_positions = []
     past_positions = []
     unknown_positions = []
+    succession_by_pos: dict[int, dict] = {}
     for p in sorted(positions, key=lambda x: (x.started_on or utcnow().date()), reverse=True):
         entry = {"position": p, "institution": inst_map.get(p.institution_id)}
+        if p.id is not None and p.seat_slug:
+            succ = predecessors_and_successors(session, p)
+            if succ:
+                succession_by_pos[p.id] = succ
         if p.ended_on is None and p.temporal_status == "current":
             current_positions.append(entry)
         elif p.temporal_status == "unknown":
@@ -376,6 +382,7 @@ def official_detail(
             "current_positions": current_positions,
             "past_positions": past_positions,
             "unknown_positions": unknown_positions,
+            "succession_by_pos": succession_by_pos,
             "educations": educations,
             "party_history": party_history,
             "activities": activities,
@@ -739,6 +746,7 @@ def connections_finder(
     request: Request,
     a: str = Query(default=""),
     b: str = Query(default=""),
+    include_shared: int = Query(default=0),
     session: Session = Depends(get_session),
 ):
     officials = list(
@@ -753,7 +761,12 @@ def connections_finder(
     official_b = by_slug.get(b.strip()) if b.strip() else None
     searched = bool(a.strip() and b.strip())
     paths = (
-        find_paths(session, official_a.id, official_b.id)
+        find_paths(
+            session,
+            official_a.id,
+            official_b.id,
+            include_shared_attributes=bool(include_shared),
+        )
         if (official_a and official_b and official_a.id and official_b.id)
         else []
     )
@@ -771,6 +784,7 @@ def connections_finder(
             "officials": officials,
             "official_a": official_a,
             "official_b": official_b,
+            "include_shared": bool(include_shared),
             "paths": paths,
             "shared": shared,
             "searched": searched,
@@ -949,6 +963,7 @@ def admin_add_relation(
     existing = session.exec(select(OfficialRelation).where(OfficialRelation.relation_key == key)).first()
     ev = json.dumps([{"kind": "owner_verified", "note": reason.strip(), "source_url": source_url.strip()}])
     if existing:
+        existing.evidence_tier = "documented"
         existing.context_label = context_label.strip()
         existing.source_url = source_url.strip() or None
         existing.evidence = ev
@@ -964,6 +979,7 @@ def admin_add_relation(
                 official_a_id=lo,
                 official_b_id=hi,
                 relation=relation.strip(),
+                evidence_tier="documented",
                 context_kind="source",
                 context_label=context_label.strip(),
                 temporal_status="historical",

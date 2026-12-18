@@ -7,6 +7,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app.models import AdminRegion, EducationRecord, Institution, Official, OfficialRelation, Position
+from app.relationships.inference import tier_for_relation
 
 RELATION_LABELS = {
     "same_law_school_cohort": "Nigerian Law School Cohort",
@@ -42,6 +43,7 @@ def _format_link(
     return {
         "relation_id": edge.id,
         "relation": edge.relation,
+        "evidence_tier": edge.evidence_tier or tier_for_relation(edge.relation, edge.method),
         "relation_label": RELATION_LABELS.get(edge.relation, edge.relation.replace("_", " ").title()),
         "context_kind": edge.context_kind,
         "context_label": edge.context_label,
@@ -167,7 +169,23 @@ def ego_network(
         for oid, hop_val in sorted(node_hops.items(), key=lambda kv: (kv[1], kv[0]))
         if (o := officials.get(oid)) is not None
     ]
-    return {"center_id": official_id, "max_hops": hops, "nodes": nodes, "links": links, "grouped": dict(grouped)}
+    by_tier: dict[str, list[dict[str, Any]]] = {
+        "documented": [],
+        "overlapping_service": [],
+        "shared_attribute": [],
+    }
+    for lnk in links:
+        tier = lnk.get("evidence_tier") or "overlapping_service"
+        by_tier.setdefault(tier, []).append(lnk)
+
+    return {
+        "center_id": official_id,
+        "max_hops": hops,
+        "nodes": nodes,
+        "links": links,
+        "grouped": dict(grouped),
+        "by_tier": by_tier,
+    }
 
 
 def _format_edu_years(rec: EducationRecord) -> str:
@@ -317,12 +335,23 @@ def find_paths(
     *,
     max_hops: int = 4,
     min_confidence: float = 0.0,
+    include_shared_attributes: bool = False,
 ) -> list[dict[str, Any]]:
-    """Find shortest connection paths (BFS) between two officials with edge evidence."""
+    """Find shortest connection paths (BFS) between two officials with edge evidence.
+
+    By default excludes passive ``shared_attribute`` edges (same alumni without years,
+    same LGA cohort) so shortest paths reflect documented or overlapping service ties.
+    """
     if official_a_id == official_b_id:
         return []
 
     edges = _active_edges(session, min_confidence=min_confidence)
+    if not include_shared_attributes:
+        edges = [
+            e
+            for e in edges
+            if (e.evidence_tier or tier_for_relation(e.relation, e.method)) != "shared_attribute"
+        ]
     adj: dict[int, list[tuple[int, OfficialRelation]]] = defaultdict(list)
     for e in edges:
         adj[e.official_a_id].append((e.official_b_id, e))
@@ -379,6 +408,7 @@ def find_paths(
                     "from": {"id": src_o.id, "slug": src_o.slug, "name": src_o.name},
                     "to": {"id": dst_o.id, "slug": dst_o.slug, "name": dst_o.name},
                     "relation": edge.relation,
+                    "evidence_tier": edge.evidence_tier or tier_for_relation(edge.relation, edge.method),
                     "relation_label": RELATION_LABELS.get(edge.relation, edge.relation.replace("_", " ").title()),
                     "context_label": edge.context_label,
                     "confidence": edge.confidence,

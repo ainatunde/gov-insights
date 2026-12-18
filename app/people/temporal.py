@@ -21,8 +21,11 @@ FOUNDING = re.compile(r"^\s*(?:co[- ]?)?found(?:er|ing [a-z ]+|ed)\s*$", re.I)
 DECEASED_BASIS = "deceased"
 STICKY_BASES = frozenset({"owner", DECEASED_BASIS})
 
-# Statutory judicial retirement ages under Nigeria's 1999 Constitution (as amended):
-# Supreme Court & Court of Appeal = 70; High Courts / NICN = 65 (with recent alignment proposals).
+# Constitution of the Federal Republic of Nigeria (Fifth Alteration) Act, 2023
+# harmonized judicial retirement age to 70 across all superior courts of record
+# (Supreme Court, Court of Appeal, Federal High Court, NICN, State/FCT High Courts).
+STATUTORY_JUDICIAL_RETIREMENT_AGE = 70
+STATUTORY_JUDICIAL_BASIS = "Constitution of the Federal Republic of Nigeria (Fifth Alteration) Act, 2023"
 APPELLATE_COURTS = ("supreme court of nigeria", "court of appeal of nigeria", "court of appeal")
 
 
@@ -109,7 +112,7 @@ def judicial_retirement_alerts(session: Session, *, as_of_year: int | None = Non
         if not official or not inst or not official.birth_year:
             continue
         age = year - official.birth_year
-        limit = 70 if inst.name.lower() in APPELLATE_COURTS else 65
+        limit = STATUTORY_JUDICIAL_RETIREMENT_AGE
         if age >= limit:
             alerts.append(
                 {
@@ -120,6 +123,7 @@ def judicial_retirement_alerts(session: Session, *, as_of_year: int | None = Non
                     "title": pos.title,
                     "age": age,
                     "statutory_limit": limit,
+                    "statutory_basis": STATUTORY_JUDICIAL_BASIS,
                     "temporal_status": pos.temporal_status,
                 }
             )

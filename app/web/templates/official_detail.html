@@ -133,6 +133,9 @@
                 {% endif %}
               </div>
               <div class="flex items-center gap-1.5">
+                {% if pos.is_acting %}
+                <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Acting</span>
+                {% endif %}
                 {{ temporal_badge(pos.temporal_status) }}
                 <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">{{ pos.mandate_kind|default('appointed') }}</span>
               </div>
@@ -149,6 +152,19 @@
               <a href="{{ pos.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">Verify source &nearr;</a>
               {% endif %}
             </div>
+            {% set succ = (succession_by_pos|default({})).get(pos.id) %}
+            {% if succ and (succ.predecessor or succ.successor) %}
+            <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+              {% if succ.predecessor %}
+                {% set item = succ.predecessor %}
+                <span>Predecessor: <a href="/officials/{{ item.official.slug }}" class="font-medium text-emerald-700 hover:underline">{{ item.official.name }}</a></span>
+              {% endif %}
+              {% if succ.successor %}
+                {% set item = succ.successor %}
+                <span>Successor: <a href="/officials/{{ item.official.slug }}" class="font-medium text-emerald-700 hover:underline">{{ item.official.name }}</a></span>
+              {% endif %}
+            </div>
+            {% endif %}
           </div>
         {% endfor %}
       </div>
@@ -238,7 +254,12 @@
             <span class="absolute -left-1.5 top-1.5 h-3 w-3 rounded-full border-2 border-white bg-emerald-600"></span>
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h3 class="text-sm font-bold text-slate-900">{{ pos.title }}</h3>
-              {{ temporal_badge(pos.temporal_status) }}
+              <div class="flex items-center gap-1.5">
+                {% if pos.is_acting %}
+                <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Acting</span>
+                {% endif %}
+                {{ temporal_badge(pos.temporal_status) }}
+              </div>
             </div>
             {% if inst %}
             <p class="text-xs sm:text-sm font-medium text-emerald-700">
@@ -254,6 +275,19 @@
               <a href="{{ pos.source_url }}" target="_blank" rel="noopener noreferrer" class="text-emerald-700 hover:underline">Source &nearr;</a>
               {% endif %}
             </div>
+            {% set succ = (succession_by_pos|default({})).get(pos.id) %}
+            {% if succ and (succ.predecessor or succ.successor) %}
+            <div class="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+              {% if succ.predecessor %}
+                {% set item = succ.predecessor %}
+                <span>Predecessor: <a href="/officials/{{ item.official.slug }}" class="font-medium text-emerald-700 hover:underline">{{ item.official.name }}</a></span>
+              {% endif %}
+              {% if succ.successor %}
+                {% set item = succ.successor %}
+                <span>Successor: <a href="/officials/{{ item.official.slug }}" class="font-medium text-emerald-700 hover:underline">{{ item.official.name }}</a></span>
+              {% endif %}
+            </div>
+            {% endif %}
           </li>
         {% endfor %}
       </ol>
@@ -659,28 +693,28 @@
         })();
       </script>
 
-      <!-- Grouped Evidence Cards -->
-      {% set sections = [
-        ('Worked Together / Same Bench / Same Cabinet', ['worked_together', 'served_on_same_bench', 'served_in_same_cabinet', 'served_on_same_committee', 'party_ally']),
-        ('Same School & Law School', ['same_law_school_cohort', 'same_school_cohort', 'same_school_alumni']),
-        ('Same LGA Cohort', ['same_lga_cohort', 'grew_up_together']),
-        ('Appointments & Family', ['appointed_by', 'deputy_to', 'family_of'])
+      <!-- Tiered Evidence Cards -->
+      {% set tier_sections = [
+        ('documented', 'Documented Relationships', None),
+        ('overlapping_service', 'Verified Overlapping Service & Cohorts', None),
+        ('shared_attribute', 'Shared Background Attributes', 'Shared school alumni status or LGA origin does not imply a personal relationship, political alliance, or influence.')
       ] %}
       <div class="mt-5 space-y-4">
-        {% for group_title, keys in sections %}
-          {% set group_items = [] %}
-          {% for k in keys %}
-            {% if network.grouped.get(k) %}
-              {% for item in network.grouped.get(k) %}
-                {% set _ = group_items.append(item) %}
-              {% endfor %}
-            {% endif %}
-          {% endfor %}
-          {% if group_items %}
+        {% for tier_key, tier_title, disclaimer in tier_sections %}
+          {% set tier_items = (network.by_tier|default({})).get(tier_key, []) %}
+          {% if tier_items %}
           <div class="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
-            <h3 class="text-sm font-bold text-slate-900">{{ group_title }}</h3>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-slate-900">{{ tier_title }}</h3>
+              <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">{{ tier_items|length }}</span>
+            </div>
+            {% if disclaimer %}
+            <div class="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="note">
+              {{ disclaimer }}
+            </div>
+            {% endif %}
             <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {% for edge in group_items %}
+              {% for edge in tier_items %}
               <div class="rounded-lg border {{ 'border-dashed border-slate-300 bg-slate-50' if edge.hop == 2 else 'border-slate-200 bg-white' }} p-3.5 shadow-xs">
                 <div class="flex items-start justify-between gap-2">
                   <div class="flex flex-wrap items-center gap-1.5">

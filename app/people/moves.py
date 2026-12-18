@@ -19,6 +19,8 @@ class MoveInput:
     official_id: int
     to_institution_id: int | None
     to_title: str | None
+    to_seat_slug: str | None = None
+    to_is_acting: bool = False
     to_branch: str = "executive"
     to_mandate_kind: str = "appointed"
     move_kind: str = "appointment"
@@ -50,6 +52,8 @@ def submit_move(session: Session, data: MoveInput) -> OfficeMove:
         from_position_id=data.from_position_id,
         to_institution_id=data.to_institution_id,
         to_title=data.to_title,
+        to_seat_slug=data.to_seat_slug,
+        to_is_acting=data.to_is_acting,
         to_branch=data.to_branch,
         to_mandate_kind=data.to_mandate_kind,
         move_kind=data.move_kind,
@@ -117,6 +121,8 @@ def approve_move(session: Session, move_id: int, *, note: str | None = None, aut
                 official_id=move.official_id,
                 institution_id=move.to_institution_id,
                 title=move.to_title,
+                seat_slug=move.to_seat_slug,
+                is_acting=move.to_is_acting,
                 branch=move.to_branch or "executive",
                 mandate_kind=move.to_mandate_kind or "appointed",
                 started_on=move.effective_on,

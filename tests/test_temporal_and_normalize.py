@@ -142,7 +142,8 @@ def test_judicial_retirement_alerts(seeded_session: Session):
     sc_old = _add_judge("sc-old", "Justice Old Supreme", 1955, supreme, "Justice of the Supreme Court")
     ca_old = _add_judge("ca-old", "Justice Old Appeal", 1956, appeal, "Justice of the Court of Appeal")
     ca_mid = _add_judge("ca-mid", "Justice Mid Appeal", 1959, appeal, "Justice of the Court of Appeal")
-    hc_old = _add_judge("hc-old", "Justice Old High", 1961, lagos_hc, "Judge of Lagos High Court")
+    hc_old = _add_judge("hc-old", "Justice Old High", 1955, lagos_hc, "Judge of Lagos High Court")
+    hc_65 = _add_judge("hc-65", "Justice SixtyFive High", 1961, lagos_hc, "Judge of Lagos High Court")
     hc_young = _add_judge("hc-young", "Justice Young High", 1970, lagos_hc, "Judge of Lagos High Court")
     seeded_session.commit()
 
@@ -151,13 +152,17 @@ def test_judicial_retirement_alerts(seeded_session: Session):
 
     assert sc_old.id in flagged_ids
     assert flagged_ids[sc_old.id]["statutory_limit"] == 70
+    assert "Fifth Alteration" in flagged_ids[sc_old.id]["statutory_basis"]
     assert ca_old.id in flagged_ids
     assert flagged_ids[ca_old.id]["statutory_limit"] == 70
+    assert "Fifth Alteration" in flagged_ids[ca_old.id]["statutory_basis"]
     assert hc_old.id in flagged_ids
-    assert flagged_ids[hc_old.id]["statutory_limit"] == 65
+    assert flagged_ids[hc_old.id]["statutory_limit"] == 70
+    assert "Fifth Alteration" in flagged_ids[hc_old.id]["statutory_basis"]
 
-    assert ca_mid.id not in flagged_ids  # age 67 < 70 appellate limit
-    assert hc_young.id not in flagged_ids  # age 56 < 65 high court limit
+    assert ca_mid.id not in flagged_ids  # age 67 < 70 harmonized limit
+    assert hc_65.id not in flagged_ids  # age 65 < 70 under Fifth Alteration Act, 2023
+    assert hc_young.id not in flagged_ids  # age 56 < 70 harmonized limit
 
 
 def test_submit_approve_and_reject_move(seeded_session: Session):
