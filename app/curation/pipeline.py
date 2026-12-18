@@ -15,6 +15,7 @@ from app.curation.google_news import ingest_google_news_beats, ingest_google_new
 from app.curation.rss import ingest_rss_sources
 from app.curation.wikidata_officials import sync_wikidata_batch
 from app.models import OperationalRun, utcnow
+from app.people.succession import reconcile_seat_statuses
 from app.people.temporal import reconcile as reconcile_temporal
 from app.relationships.inference import reconcile_relationships
 
@@ -47,6 +48,7 @@ def run_all_curation(
             ("gdelt_gkg", lambda: ingest_gdelt_latest(session)),
             ("career_moves", lambda: process_curated_moves(session)),
             ("temporal_reconcile", lambda: reconcile_temporal(session)),
+            ("seat_statuses_reconcile", lambda: reconcile_seat_statuses(session)),
             ("relationships_reconcile", lambda: reconcile_relationships(session)),
             ("alerts_dispatch", lambda: dispatch_alerts_for_recent_items(session)),
         ]

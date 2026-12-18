@@ -1,6 +1,8 @@
 """JSON REST API under /api/v1."""
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import func
@@ -24,7 +26,7 @@ from app.models import (
     PartyMembership,
     Position,
 )
-from app.people.succession import seat_timeline, vacant_seats
+from app.people.succession import seat_coverage_summary, seat_timeline, vacant_seats
 from app.people.temporal import current_clause
 from app.relationships.graph import ego_network, find_paths, shared_connections
 from app.reports.generator import REPORT_CATALOG, generate_report_pdf
@@ -97,7 +99,13 @@ def api_officials(
 
 @router.get("/officials/{slug}")
 def api_official_detail(slug: str, session: Session = Depends(get_session)):
-    official = session.exec(select(Official).where(Official.slug == slug)).first()
+    official = session.exec(
+        select(Official).where(
+            Official.slug == slug,
+            Official.active == True,
+            Official.publication_status == "verified",
+        )
+    ).first()
     if not official:
         raise HTTPException(status_code=404, detail="Official not found")
 
@@ -140,7 +148,13 @@ def api_official_relationships(
     max_hops: int = Query(default=1, ge=1, le=2),
     session: Session = Depends(get_session),
 ):
-    official = session.exec(select(Official).where(Official.slug == slug)).first()
+    official = session.exec(
+        select(Official).where(
+            Official.slug == slug,
+            Official.active == True,
+            Official.publication_status == "verified",
+        )
+    ).first()
     if not official or official.id is None:
         raise HTTPException(status_code=404, detail="Official not found")
     return ego_network(
@@ -160,8 +174,12 @@ def api_connection_path(
     include_shared: bool = Query(default=False),
     session: Session = Depends(get_session),
 ):
-    off_a = session.exec(select(Official).where(Official.slug == a)).first()
-    off_b = session.exec(select(Official).where(Official.slug == b)).first()
+    off_a = session.exec(
+        select(Official).where(Official.slug == a, Official.active == True, Official.publication_status == "verified")
+    ).first()
+    off_b = session.exec(
+        select(Official).where(Official.slug == b, Official.active == True, Official.publication_status == "verified")
+    ).first()
     if not off_a or not off_b or off_a.id is None or off_b.id is None:
         raise HTTPException(status_code=404, detail="One or both officials not found")
     paths = find_paths(
@@ -172,6 +190,11 @@ def api_connection_path(
         include_shared_attributes=include_shared,
     )
     return {"from": off_a.slug, "to": off_b.slug, "include_shared": include_shared, "paths": paths}
+
+
+@router.get("/seats/coverage")
+def api_seat_coverage(session: Session = Depends(get_session)):
+    return seat_coverage_summary(session)
 
 
 @router.get("/seats/vacancies")
@@ -219,8 +242,12 @@ def api_connection_shared(
     b: str = Query(..., description="Slug of second official"),
     session: Session = Depends(get_session),
 ):
-    off_a = session.exec(select(Official).where(Official.slug == a)).first()
-    off_b = session.exec(select(Official).where(Official.slug == b)).first()
+    off_a = session.exec(
+        select(Official).where(Official.slug == a, Official.active == True, Official.publication_status == "verified")
+    ).first()
+    off_b = session.exec(
+        select(Official).where(Official.slug == b, Official.active == True, Official.publication_status == "verified")
+    ).first()
     if not off_a or not off_b or off_a.id is None or off_b.id is None:
         raise HTTPException(status_code=404, detail="One or both officials not found")
     data = shared_connections(session, off_a.id, off_b.id)
@@ -329,12 +356,21 @@ def api_pro_reports(session: Session = Depends(get_session)):
 def api_pro_report_pdf(
     report_type: str,
     period: str = Query(default=""),
+    period_start: date | None = Query(default=None),
+    period_end: date | None = Query(default=None),
     _: object = Depends(require_entitlement(Feature.PRO_REPORTS_WEEKLY)),
     session: Session = Depends(get_session),
 ):
     if report_type not in REPORT_CATALOG:
         raise HTTPException(status_code=404, detail="Unknown report type")
-    pdf_bytes, _ = generate_report_pdf(session, report_type, period_label=period or None, persist=True)
+    pdf_bytes, _ = generate_report_pdf(
+        session,
+        report_type,
+        period_label=period or None,
+        period_start=period_start,
+        period_end=period_end,
+        persist=True,
+    )
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

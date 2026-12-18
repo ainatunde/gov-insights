@@ -15,6 +15,7 @@ from sqlmodel import Session, select
 from app.models import (
     EducationRecord,
     Institution,
+    OfficeSeat,
     Official,
     OfficialRelation,
     PartyMembership,
@@ -46,6 +47,9 @@ FAMILY_PROPERTIES: dict[str, str] = {
 
 _DATE_RE = re.compile(r"^[+-]?(\d{4})-(\d{2})-(\d{2})")
 _YEAR_RE = re.compile(r"^[+-]?(\d{4})")
+_QID_RE = re.compile(r"^Q\d+$")
+_REFERENCED_CLAIM_PROPS = ("P39", "P69", "P19", "P102", "P748", "P22", "P25", "P26", "P40", "P3373")
+_REFERENCED_QUALIFIER_PROPS = ("P748", "P512")
 
 
 def build_wikidata_sparql(limit: int = 50, offset: int = 0) -> str:
@@ -117,14 +121,144 @@ def _snak_value(snak: dict[str, Any] | None) -> Any:
     return datavalue.get("value")
 
 
-def _extract_entity_ref(val: Any) -> tuple[str | None, str]:
-    """Return ``(qid, label_or_id)`` from a Wikibase entity datavalue or plain string."""
+def _extract_entity_label(entity: dict[str, Any]) -> str:
+    """Extract the English (or fallback) non-QID label from a Wikidata entity payload."""
+    labels = entity.get("labels") or {}
+    if not isinstance(labels, dict):
+        return ""
+    raw = ""
+    if isinstance(labels.get("en"), dict):
+        raw = str(labels["en"].get("value") or "").strip()
+    elif labels:
+        first_label = next(iter(labels.values()), {})
+        if isinstance(first_label, dict):
+            raw = str(first_label.get("value") or "").strip()
+    if raw and _QID_RE.fullmatch(raw):
+        return ""
+    return raw
+
+
+def _qid_needing_label(val: Any) -> str | None:
+    """Return a valid QID if ``val`` references an item without a resolved non-QID inline label."""
     if isinstance(val, str):
-        return (val if val.startswith("Q") else None), val
+        s = val.strip()
+        return s if _QID_RE.fullmatch(s) else None
     if isinstance(val, dict):
-        qid = val.get("id")
-        label = val.get("label") or val.get("name") or qid or ""
-        return (str(qid) if qid else None), str(label)
+        raw_qid = val.get("id")
+        qid = str(raw_qid).strip() if raw_qid else ""
+        if not _QID_RE.fullmatch(qid):
+            return None
+        inline = str(val.get("label") or val.get("name") or "").strip()
+        if inline and not _QID_RE.fullmatch(inline):
+            return None
+        return qid
+    return None
+
+
+def collect_referenced_qids(entities: list[dict[str, Any]]) -> set[str]:
+    """Gather referenced P39/P69/P19/P102/P748/P22/P25/P26/P40/P3373/P512 QIDs needing labels."""
+    qids: set[str] = set()
+    for entity in entities:
+        if not isinstance(entity, dict):
+            continue
+        claims = entity.get("claims") or {}
+        if not isinstance(claims, dict):
+            continue
+        for prop in _REFERENCED_CLAIM_PROPS:
+            for claim in claims.get(prop) or []:
+                if not isinstance(claim, dict):
+                    continue
+                qid = _qid_needing_label(_snak_value(claim.get("mainsnak")))
+                if qid:
+                    qids.add(qid)
+                for qprop in _REFERENCED_QUALIFIER_PROPS:
+                    for qval in _qualifier_values(claim, qprop):
+                        qqid = _qid_needing_label(qval)
+                        if qqid:
+                            qids.add(qqid)
+    return qids
+
+
+def resolve_qids(qids: set[str], *, client: httpx.Client | None = None) -> dict[str, str]:
+    """Resolve Wikidata QIDs to English labels via ``wbgetentities`` in batches of 50."""
+    valid_qids = sorted(
+        {str(q).strip() for q in qids if isinstance(q, str) and _QID_RE.fullmatch(q.strip())}
+    )
+    if not valid_qids:
+        return {}
+
+    own_client = client is None
+    if own_client:
+        client = httpx.Client(
+            timeout=30.0,
+            headers={"User-Agent": "gov-insights/0.1 (+wikidata-sync)"},
+            follow_redirects=True,
+        )
+
+    resolved: dict[str, str] = {}
+    try:
+        for start in range(0, len(valid_qids), 50):
+            chunk = valid_qids[start : start + 50]
+            try:
+                resp = client.get(  # type: ignore[union-attr]
+                    WIKIDATA_API_ENDPOINT,
+                    params={
+                        "action": "wbgetentities",
+                        "ids": "|".join(chunk),
+                        "props": "labels",
+                        "languages": "en",
+                        "format": "json",
+                    },
+                )
+                resp.raise_for_status()
+                entities = resp.json().get("entities") or {}
+            except Exception as exc:  # noqa: BLE001
+                log.warning(
+                    "Wikidata QID resolution batch failed (%d QIDs): %s",
+                    len(chunk),
+                    f"{type(exc).__name__}: {exc}"[:200],
+                )
+                continue
+
+            if not isinstance(entities, dict):
+                continue
+            for ent_qid, ent in entities.items():
+                if not isinstance(ent, dict) or ent.get("missing") is not None:
+                    continue
+                label = _extract_entity_label(ent)
+                if not label:
+                    continue
+                canonical_qid = str(ent.get("id") or ent_qid).strip()
+                if _QID_RE.fullmatch(canonical_qid):
+                    resolved[canonical_qid] = label
+                req_qid = str(ent_qid).strip()
+                if _QID_RE.fullmatch(req_qid):
+                    resolved[req_qid] = label
+    finally:
+        if own_client and client is not None:
+            client.close()
+    return resolved
+
+
+def _extract_entity_ref(val: Any, label_map: dict[str, str] | None = None) -> tuple[str | None, str]:
+    """Return ``(qid, resolved_label)`` from a Wikibase entity datavalue or plain string."""
+    if isinstance(val, str):
+        text = val.strip()
+        if _QID_RE.fullmatch(text):
+            mapped = str((label_map or {}).get(text) or "").strip()
+            return text, ("" if _QID_RE.fullmatch(mapped) else mapped)
+        return None, text
+    if isinstance(val, dict):
+        raw_qid = val.get("id")
+        qid = str(raw_qid).strip() if raw_qid else None
+        inline = str(val.get("label") or val.get("name") or "").strip()
+        if inline and not _QID_RE.fullmatch(inline):
+            return qid, inline
+        if qid and label_map:
+            mapped = str(label_map.get(qid) or "").strip()
+            if mapped and not _QID_RE.fullmatch(mapped):
+                return qid, mapped
+        return qid, ""
     return None, ""
 
 
@@ -147,17 +281,18 @@ def _first_claim_value(claims: dict[str, Any], prop: str) -> Any:
     return None
 
 
-def parse_wikidata_entity(entity: dict[str, Any]) -> dict[str, Any]:
+def parse_wikidata_entity(
+    entity: dict[str, Any],
+    *,
+    label_map: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Parse a Wikidata entity JSON payload into structured biographical, role, education, and family fields."""
     qid = str(entity.get("id") or "").strip()
-    labels = entity.get("labels") or {}
-    name = ""
-    if isinstance(labels.get("en"), dict):
-        name = str(labels["en"].get("value") or "").strip()
-    elif labels:
-        first_label = next(iter(labels.values()), {})
-        if isinstance(first_label, dict):
-            name = str(first_label.get("value") or "").strip()
+    name = _extract_entity_label(entity)
+    if not name and qid and label_map:
+        mapped_name = str(label_map.get(qid) or "").strip()
+        if mapped_name and not _QID_RE.fullmatch(mapped_name):
+            name = mapped_name
 
     sitelinks = entity.get("sitelinks") or {}
     enwiki = sitelinks.get("enwiki") or {}
@@ -171,13 +306,13 @@ def parse_wikidata_entity(entity: dict[str, Any]) -> dict[str, Any]:
     death_raw = _first_claim_value(claims, "P570")
     death_year = _parse_wb_year(death_raw.get("time") if isinstance(death_raw, dict) else death_raw)
 
-    _, birth_place = _extract_entity_ref(_first_claim_value(claims, "P19"))
+    _, birth_place = _extract_entity_ref(_first_claim_value(claims, "P19"), label_map)
     parties: list[dict[str, Any]] = []
     for claim in claims.get("P102") or []:
         val = _snak_value(claim.get("mainsnak"))
         if val is None:
             continue
-        party_qid, party_label = _extract_entity_ref(val)
+        party_qid, party_label = _extract_entity_ref(val, label_map)
         if not party_label:
             continue
         start_vals = _qualifier_values(claim, "P580")
@@ -209,7 +344,7 @@ def parse_wikidata_entity(entity: dict[str, Any]) -> dict[str, Any]:
         val = _snak_value(claim.get("mainsnak"))
         if val is None:
             continue
-        pos_qid, pos_label = _extract_entity_ref(val)
+        pos_qid, pos_label = _extract_entity_ref(val, label_map)
         if not pos_label:
             continue
 
@@ -221,7 +356,7 @@ def parse_wikidata_entity(entity: dict[str, Any]) -> dict[str, Any]:
         app_vals = _qualifier_values(claim, "P748")
         appointed_by: dict[str, str | None] | None = None
         if app_vals:
-            app_qid, app_label = _extract_entity_ref(app_vals[0])
+            app_qid, app_label = _extract_entity_ref(app_vals[0], label_map)
             if app_qid or app_label:
                 appointed_by = {"qid": app_qid, "name": app_label or None}
 
@@ -241,7 +376,7 @@ def parse_wikidata_entity(entity: dict[str, Any]) -> dict[str, Any]:
         val = _snak_value(claim.get("mainsnak"))
         if val is None:
             continue
-        inst_qid, inst_name = _extract_entity_ref(val)
+        inst_qid, inst_name = _extract_entity_ref(val, label_map)
         if not inst_name:
             continue
         start_vals = _qualifier_values(claim, "P580")
@@ -250,7 +385,7 @@ def parse_wikidata_entity(entity: dict[str, Any]) -> dict[str, Any]:
 
         start_year = _parse_wb_year(start_vals[0].get("time") if isinstance(start_vals[0], dict) else start_vals[0]) if start_vals else None
         end_year = _parse_wb_year(end_vals[0].get("time") if isinstance(end_vals[0], dict) else end_vals[0]) if end_vals else None
-        degree = _extract_entity_ref(deg_vals[0])[1] if deg_vals else None
+        degree = _extract_entity_ref(deg_vals[0], label_map)[1] if deg_vals else None
 
         educations.append(
             {
@@ -269,7 +404,7 @@ def parse_wikidata_entity(entity: dict[str, Any]) -> dict[str, Any]:
             val = _snak_value(claim.get("mainsnak"))
             if val is None:
                 continue
-            target_qid, target_name = _extract_entity_ref(val)
+            target_qid, target_name = _extract_entity_ref(val, label_map)
             if target_qid or target_name:
                 family_links.append(
                     {
@@ -380,6 +515,9 @@ def _record_relation(
     context_label: str,
     evidence: dict[str, Any],
     source_url: str,
+    evidence_tier: str | None = None,
+    is_directed: bool = False,
+    direction_source_id: int | None = None,
 ) -> None:
     if official_a == official_b:
         return
@@ -393,7 +531,9 @@ def _record_relation(
             official_a_id=lo,
             official_b_id=hi,
             relation=relation,
-            evidence_tier=tier_for_relation(relation, method="wikidata"),
+            evidence_tier=evidence_tier or tier_for_relation(relation, method="wikidata"),
+            is_directed=is_directed,
+            direction_source_id=direction_source_id if is_directed else None,
             context_kind=context_kind,
             context_id=context_id,
             context_label=context_label[:200],
@@ -415,7 +555,39 @@ def _find_target_official(session: Session, qid: str | None, name: str | None) -
     if name:
         norm = normalize_name(name)
         if norm:
+            if qid:
+                return session.exec(
+                    select(Official).where(
+                        Official.normalized_name == norm,
+                        Official.wikidata_qid.is_(None),  # type: ignore[union-attr]
+                    )
+                ).first()
             return session.exec(select(Official).where(Official.normalized_name == norm)).first()
+    return None
+
+
+def _find_matching_seat(session: Session, institution_id: int, title: str) -> OfficeSeat | None:
+    clean_title = title.strip()
+    if not clean_title:
+        return None
+    seat = session.exec(
+        select(OfficeSeat).where(
+            OfficeSeat.institution_id == institution_id,
+            OfficeSeat.title == clean_title,
+        )
+    ).first()
+    if seat is not None:
+        return seat
+    low_title = clean_title.lower()
+    for candidate in session.exec(select(OfficeSeat).where(OfficeSeat.institution_id == institution_id)):
+        if candidate.title.strip().lower() == low_title:
+            return candidate
+    seat = session.exec(select(OfficeSeat).where(OfficeSeat.title == clean_title)).first()
+    if seat is not None:
+        return seat
+    for candidate in session.exec(select(OfficeSeat)):
+        if candidate.title.strip().lower() == low_title:
+            return candidate
     return None
 
 
@@ -434,8 +606,13 @@ def upsert_wikidata_official(
     official: Official | None = None
     if qid:
         official = session.exec(select(Official).where(Official.wikidata_qid == qid)).first()
-    if official is None:
-        official = session.exec(select(Official).where(Official.normalized_name == norm)).first()
+    if official is None and norm:
+        official = session.exec(
+            select(Official).where(
+                Official.normalized_name == norm,
+                Official.wikidata_qid.is_(None),  # type: ignore[union-attr]
+            )
+        ).first()
 
     portrait_file = parsed.get("portrait_filename")
     portrait_url = (
@@ -511,10 +688,13 @@ def upsert_wikidata_official(
             )
         ).first()
 
+        seat = _find_matching_seat(session, inst.id, title)
         if existing_pos is None:
             pos = Position(
                 official_id=official.id,
                 institution_id=inst.id,
+                seat_id=seat.id if seat is not None else None,
+                seat_slug=seat.slug if seat is not None else None,
                 title=title[:160],
                 branch=branch,
                 mandate_kind=mandate_kind,
@@ -529,6 +709,9 @@ def upsert_wikidata_official(
             session.add(pos)
             session.flush()
         else:
+            if seat is not None and existing_pos.seat_id is None:
+                existing_pos.seat_id = seat.id
+                existing_pos.seat_slug = seat.slug
             if pos_data.get("ended_on") and not existing_pos.ended_on:
                 existing_pos.ended_on = pos_data["ended_on"]
             if pos_data.get("started_on") and not existing_pos.started_on:
@@ -555,6 +738,9 @@ def upsert_wikidata_official(
                     context_label=f"{title} ({inst.name})",
                     evidence={"kind": "wikidata_p748", "position": title, "qid": qid},
                     source_url=source_url,
+                    evidence_tier="documented",
+                    is_directed=True,
+                    direction_source_id=official.id,
                 )
 
     if deceased and official.id is not None:
@@ -728,10 +914,14 @@ def sync_wikidata_batch(
             )
             ent_resp.raise_for_status()
             entities = ent_resp.json().get("entities") or {}
-            for entity in entities.values():
-                if not isinstance(entity, dict) or entity.get("missing") is not None:
-                    continue
-                parsed = parse_wikidata_entity(entity)
+            valid_entities = [
+                entity
+                for entity in entities.values()
+                if isinstance(entity, dict) and entity.get("missing") is None
+            ]
+            label_map = resolve_qids(collect_referenced_qids(valid_entities), client=client)
+            for entity in valid_entities:
+                parsed = parse_wikidata_entity(entity, label_map=label_map)
                 if not parsed.get("name"):
                     continue
                 upsert_wikidata_official(session, parsed)

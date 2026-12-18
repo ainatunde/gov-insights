@@ -53,14 +53,14 @@ def test_seed_is_idempotent(session: Session):
     assert first["lgas_added"] == 774
 
     second = seed(session)
-    assert second == {
-        "zones_added": 0,
-        "states_added": 0,
-        "lgas_added": 0,
-        "institutions_added": 0,
-        "sources_added": 0,
-        "total_lgas": 774,
-    }
+    assert second["zones_added"] == 0
+    assert second["states_added"] == 0
+    assert second["lgas_added"] == 0
+    assert second["institutions_added"] == 0
+    assert second["sources_added"] == 0
+    assert second["seats_added"] == 0
+    assert second["total_lgas"] == 774
+    assert second["total_seats"] >= 817
     total_lgas = session.exec(select(func.count(AdminRegion.id)).where(AdminRegion.kind == "lga")).one()
     assert total_lgas == 774
 

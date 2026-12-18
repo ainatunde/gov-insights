@@ -14,7 +14,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlmodel import Session, select
 
-from app.models import Institution, Official, Position
+from app.models import Institution, Official, Position, PositionEvidence
 
 KNOWLEDGE_GRAPH = re.compile(r"^\s*(?:wikidata|wikipedia)\b", re.I)
 FOUNDING = re.compile(r"^\s*(?:co[- ]?)?found(?:er|ing [a-z ]+|ed)\s*$", re.I)
@@ -72,13 +72,24 @@ def reconcile(session: Session) -> dict[str, Any]:
         if pos.ended_on is None and not is_knowledge_graph(pos.source_name):
             backed[(pos.official_id, pos.institution_id)] = True
 
+    corroborated_pos_ids: set[int] = set()
+    former_pos_ids: set[int] = set()
+    for ev in session.exec(select(PositionEvidence)):
+        if ev.stance == "corroborates_current":
+            corroborated_pos_ids.add(ev.position_id)
+        elif ev.stance == "confirms_former":
+            former_pos_ids.add(ev.position_id)
+    durable_corroborated_ids = corroborated_pos_ids - former_pos_ids
+
     changed: dict[str, int] = defaultdict(int)
     for pos in positions:
         if pos.temporal_basis in STICKY_BASES:
             continue
         official = officials.get(pos.official_id)
         deceased = bool(official and official.death_year is not None)
-        corroborated = backed[(pos.official_id, pos.institution_id)]
+        corroborated = backed[(pos.official_id, pos.institution_id)] or (
+            pos.id is not None and pos.id in durable_corroborated_ids
+        )
         status, basis = classify(pos, corroborated=corroborated, deceased=deceased)
         if pos.temporal_status != status or pos.temporal_basis != basis:
             pos.temporal_status = status

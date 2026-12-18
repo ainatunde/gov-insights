@@ -79,6 +79,21 @@ OFFICIAL_RELATIONS = (
 )
 RELATION_CONTEXT_KINDS = ("institution", "school", "court", "lga", "hometown", "move", "source")
 EVIDENCE_TIERS = ("documented", "overlapping_service", "shared_attribute")
+SEAT_OCCUPANCY_STATUSES = (
+    "occupied_verified",
+    "occupied_acting",
+    "confirmed_vacant",
+    "disputed",
+    "incumbent_unknown",
+    "awaiting_verification",
+    "abolished",
+)
+POSITION_EVIDENCE_STANCES = (
+    "corroborates_current",
+    "confirms_former",
+    "contradicts",
+    "appointment_announcement",
+)
 ACTIVITY_KINDS = ("bill", "hearing", "ruling", "tribunal", "probe", "declaration", "statement", "other")
 ACTIVITY_STATUSES = (
     "introduced",
@@ -128,7 +143,7 @@ class Official(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     slug: str = Field(index=True, unique=True)
     name: str = Field(index=True)
-    normalized_name: str = Field(index=True, unique=True)
+    normalized_name: str = Field(index=True)
     aliases_json: str = Field(default="[]")
     honorifics: str | None = None
     wikidata_qid: str | None = Field(default=None, index=True)
@@ -170,12 +185,30 @@ class Institution(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class OfficeSeat(SQLModel, table=True):
+    """Canonical national, state, judicial, or LGA office seat independent of individual holders."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(index=True, unique=True)
+    title: str = Field(index=True)
+    institution_id: int = Field(foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    branch: str = Field(default="executive", index=True)
+    mandate_kind: str = Field(default="appointed", index=True)
+    expected_occupants: int = Field(default=1)
+    occupancy_status: str = Field(default="incumbent_unknown", index=True)
+    status_note: str | None = None
+    last_verified_at: datetime | None = Field(default=None, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class Position(SQLModel, table=True):
     """A public, judicial, legislative, LGA, or party office held now or previously."""
 
     id: int | None = Field(default=None, primary_key=True)
     official_id: int = Field(foreign_key="official.id", index=True)
     institution_id: int = Field(foreign_key="institution.id", index=True)
+    seat_id: int | None = Field(default=None, foreign_key="officeseat.id", index=True)
     title: str = Field(index=True)
     seat_slug: str | None = Field(default=None, index=True)
     is_acting: bool = Field(default=False, index=True)
@@ -189,6 +222,19 @@ class Position(SQLModel, table=True):
     source_url: str | None = None
     last_confirmed_at: datetime | None = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class PositionEvidence(SQLModel, table=True):
+    """Durable, position-specific evidence corroborating or contradicting tenure."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    position_id: int = Field(foreign_key="position.id", index=True)
+    source_name: str
+    source_url: str | None = None
+    excerpt: str = ""
+    stance: str = Field(default="corroborates_current", index=True)
+    published_at: datetime | None = Field(default=None, index=True)
+    retrieved_at: datetime = Field(default_factory=utcnow, index=True)
 
 
 class OfficeMove(SQLModel, table=True):
@@ -249,6 +295,8 @@ class OfficialRelation(SQLModel, table=True):
     official_b_id: int = Field(foreign_key="official.id", index=True)
     relation: str = Field(index=True)
     evidence_tier: str = Field(default="overlapping_service", index=True)
+    is_directed: bool = Field(default=False)
+    direction_source_id: int | None = Field(default=None, foreign_key="official.id")
     context_kind: str = Field(index=True)
     context_id: int | None = Field(default=None, index=True)
     context_label: str = ""
@@ -451,6 +499,8 @@ class GeneratedReport(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     report_type: str = Field(index=True)
     period_label: str = Field(index=True)
+    period_start: date | None = Field(default=None, index=True)
+    period_end: date | None = Field(default=None, index=True)
     title: str
     file_path: str
     bytes_size: int = 0

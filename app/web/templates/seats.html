@@ -26,26 +26,33 @@
 </div>
 
 <!-- KPI Strip -->
-<section class="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4" aria-label="Seat metrics">
+{% set cov = coverage_summary|default({}) %}
+{% set lga_cov = cov.get('lga_chairmanships', {}) if cov else {} %}
+<section class="mt-6 grid grid-cols-1 sm:grid-cols-4 gap-4" aria-label="Seat metrics">
   <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-    <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">Tracked Seats</p>
-    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ seat_list|length }}</p>
-    <p class="mt-1 text-xs text-slate-600">Canonical offices with verified holder histories</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">National Office Registry</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ cov.get('total_seats', seat_list|length) }}</p>
+    <p class="mt-1 text-xs text-slate-600">{{ cov.get('occupied_verified', filled_count if filled_count >= 0 else 0) }} verified occupied &middot; {{ cov.get('occupied_acting', 0) }} acting</p>
+  </div>
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">Incumbent Unknown</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ cov.get('incumbent_unknown', 0) }}</p>
+    <p class="mt-1 text-xs text-slate-600">Registered seats awaiting verification (not treated as vacant)</p>
   </div>
   <div class="rounded-xl border border-amber-200 bg-white p-5 shadow-xs">
     <div class="flex items-center justify-between gap-2">
-      <p class="text-xs font-semibold uppercase tracking-wider text-amber-800">Open Vacancies</p>
+      <p class="text-xs font-semibold uppercase tracking-wider text-amber-800">Confirmed Vacancies</p>
       {% if vacancy_list|length > 0 %}
       <span class="inline-flex h-2 w-2 rounded-full bg-amber-500" aria-hidden="true"></span>
       {% endif %}
     </div>
     <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ vacancy_list|length }}</p>
-    <p class="mt-1 text-xs text-slate-600">Tracked seats with prior holders and no confirmed incumbent</p>
+    <p class="mt-1 text-xs text-slate-600">Confirmed vacant seats after departure/removal/death</p>
   </div>
   <div class="rounded-xl border border-emerald-200 bg-white p-5 shadow-xs">
-    <p class="text-xs font-semibold uppercase tracking-wider text-emerald-800">Filled Seats</p>
-    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ filled_count if filled_count >= 0 else 0 }}</p>
-    <p class="mt-1 text-xs text-slate-600">Canonical offices with an active confirmed officeholder</p>
+    <p class="text-xs font-semibold uppercase tracking-wider text-emerald-800">774 LGA Chairmanships</p>
+    <p class="mt-2 text-3xl font-bold tabular-nums text-slate-900">{{ lga_cov.get('occupied_verified', 0) }} / {{ lga_cov.get('target', 774) }}</p>
+    <p class="mt-1 text-xs text-slate-600">{{ lga_cov.get('incumbent_unknown', 0) }} unverified &middot; {{ lga_cov.get('confirmed_vacant', 0) }} confirmed vacant</p>
   </div>
 </section>
 

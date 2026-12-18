@@ -82,7 +82,9 @@ def export_judiciary_csv(session: Session) -> str:
     regions = {r.id: r for r in session.exec(select(AdminRegion)) if r.id is not None}
     officials = {
         o.id: o
-        for o in session.exec(select(Official).where(Official.publication_status == "verified"))
+        for o in session.exec(
+            select(Official).where(Official.active == True, Official.publication_status == "verified")
+        )
         if o.id is not None
     }
 
@@ -133,7 +135,9 @@ def export_lgas_csv(session: Session) -> str:
     council_ids = [c.id for c in councils.values() if c.id is not None]
     officials = {
         o.id: o
-        for o in session.exec(select(Official).where(Official.publication_status == "verified"))
+        for o in session.exec(
+            select(Official).where(Official.active == True, Official.publication_status == "verified")
+        )
         if o.id is not None
     }
 

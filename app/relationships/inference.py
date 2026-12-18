@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from datetime import date
 from itertools import combinations
 from typing import Any
 
@@ -39,7 +40,9 @@ SCHOOL_KINDS = frozenset({"school", "university", "law_school", "military_academ
 
 
 DOCUMENTED_RELATIONS = frozenset({"appointed_by", "deputy_to", "family_of", "grew_up_together"})
+DIRECTED_RELATIONS = frozenset({"deputy_to", "appointed_by"})
 SHARED_ATTRIBUTE_RELATIONS = frozenset({"same_school_alumni", "same_lga_cohort"})
+PRESERVED_METHODS = frozenset({"owner", "wikidata", "official"})
 
 
 def tier_for_relation(relation: str, method: str = "rule") -> str:
@@ -79,15 +82,27 @@ def _year_overlap(s1: int | None, e1: int | None, s2: int | None, e2: int | None
 
 
 def _date_overlap(p1: Position, p2: Position, current_year: int) -> tuple[bool, int | None, int | None]:
-    s1 = p1.started_on.year if p1.started_on else None
-    e1 = p1.ended_on.year if p1.ended_on else (current_year if p1.temporal_status == "current" else None)
-    s2 = p2.started_on.year if p2.started_on else None
-    e2 = p2.ended_on.year if p2.ended_on else (current_year if p2.temporal_status == "current" else None)
-    if s1 is None or s2 is None or e1 is None or e2 is None:
+    d1_start = p1.started_on
+    d1_end = (
+        p1.ended_on
+        if p1.ended_on is not None
+        else (date(current_year, 12, 31) if p1.temporal_status == "current" else None)
+    )
+    d2_start = p2.started_on
+    d2_end = (
+        p2.ended_on
+        if p2.ended_on is not None
+        else (date(current_year, 12, 31) if p2.temporal_status == "current" else None)
+    )
+    if d1_start is None or d2_start is None or d1_end is None or d2_end is None:
         return False, None, None
-    lo = max(s1, s2)
-    hi = min(e1, e2)
-    return (lo <= hi), (lo if lo <= hi else None), (hi if lo <= hi else None)
+    if d1_end < d1_start or d2_end < d2_start:
+        return False, None, None
+    lo = max(d1_start, d2_start)
+    hi = min(d1_end, d2_end)
+    if lo <= hi:
+        return True, lo.year, hi.year
+    return False, None, None
 
 
 def _proposals(session: Session) -> dict[str, dict[str, Any]]:
@@ -118,11 +133,14 @@ def _proposals(session: Session) -> dict[str, dict[str, Any]]:
         overlap_end: int | None = None,
         temporal_status: str = "historical",
         source_url: str | None = None,
+        is_directed: bool = False,
+        direction_source_id: int | None = None,
     ) -> None:
         if a == b or a not in officials or b not in officials:
             return
         lo, hi = sorted((a, b))
         key = relation_key(lo, hi, relation, context_kind, context_id)
+        directed = is_directed or (relation in DIRECTED_RELATIONS)
         row = out.setdefault(
             key,
             {
@@ -137,12 +155,18 @@ def _proposals(session: Session) -> dict[str, dict[str, Any]]:
                 "temporal_status": temporal_status,
                 "confidence": confidence,
                 "source_url": source_url,
+                "is_directed": directed,
+                "direction_source_id": direction_source_id,
                 "evidence": [],
             },
         )
         row["evidence"].append(evidence_item)
         if not row["source_url"] and source_url:
             row["source_url"] = source_url
+        if directed:
+            row["is_directed"] = True
+        if row["direction_source_id"] is None and direction_source_id is not None:
+            row["direction_source_id"] = direction_source_id
 
     # 1. Education & Nigerian Law School cohorts
     by_school: dict[int, list[EducationRecord]] = defaultdict(list)
@@ -356,13 +380,17 @@ def _proposals(session: Session) -> dict[str, dict[str, Any]]:
             if not overlaps:
                 continue
             t1, t2 = p1.title.lower(), p2.title.lower()
-            is_deputy_pair = (
-                ("governor" in t1 and "deputy governor" in t2)
-                or ("governor" in t2 and "deputy governor" in t1)
-                or ("president" in t1 and "vice president" in t2)
-                or ("president" in t2 and "vice president" in t1)
-            )
-            if is_deputy_pair:
+            principal_id: int | None = None
+            if ("governor" in t1 and "deputy" not in t1 and "deputy governor" in t2) or (
+                "president" in t1 and "vice" not in t1 and "vice president" in t2
+            ):
+                principal_id = p1.official_id
+            elif ("governor" in t2 and "deputy" not in t2 and "deputy governor" in t1) or (
+                "president" in t2 and "vice" not in t2 and "vice president" in t1
+            ):
+                principal_id = p2.official_id
+
+            if principal_id is not None:
                 t_status = "current" if (p1.temporal_status == "current" and p2.temporal_status == "current") else "historical"
                 add(
                     p1.official_id,
@@ -377,6 +405,8 @@ def _proposals(session: Session) -> dict[str, dict[str, Any]]:
                     overlap_end=oy_end,
                     temporal_status=t_status,
                     source_url=p1.source_url or p2.source_url,
+                    is_directed=True,
+                    direction_source_id=principal_id,
                 )
 
     # Suppress unused import warning while keeping OfficeMove available for future move-based links
@@ -385,7 +415,7 @@ def _proposals(session: Session) -> dict[str, dict[str, Any]]:
 
 
 def reconcile_relationships(session: Session) -> dict[str, int]:
-    """Recompute all inferred OfficialRelation rows idempotently, preserving owner overrides."""
+    """Recompute all inferred OfficialRelation rows idempotently, preserving curated/external overrides."""
     proposed = _proposals(session)
     existing = {r.relation_key: r for r in session.exec(select(OfficialRelation))}
     now = utcnow()
@@ -402,6 +432,8 @@ def reconcile_relationships(session: Session) -> dict[str, int]:
                 official_b_id=data["official_b_id"],
                 relation=data["relation"],
                 evidence_tier=tier,
+                is_directed=data.get("is_directed", False),
+                direction_source_id=data.get("direction_source_id"),
                 context_kind=data["context_kind"],
                 context_id=data["context_id"],
                 context_label=data["context_label"],
@@ -418,10 +450,12 @@ def reconcile_relationships(session: Session) -> dict[str, int]:
             )
             session.add(row)
             created += 1
-        elif row.method == "owner":
+        elif row.method in PRESERVED_METHODS:
             kept_owner += 1
         else:
             row.evidence_tier = tier
+            row.is_directed = data.get("is_directed", False)
+            row.direction_source_id = data.get("direction_source_id")
             row.context_label = data["context_label"]
             row.overlap_start_year = data["overlap_start_year"]
             row.overlap_end_year = data["overlap_end_year"]
@@ -435,9 +469,9 @@ def reconcile_relationships(session: Session) -> dict[str, int]:
             session.add(row)
             updated += 1
 
-    # Withdraw rule-based rows whose evidence no longer holds (never touch method=="owner")
+    # Withdraw rule-based rows whose evidence no longer holds (never touch PRESERVED_METHODS)
     for key, row in existing.items():
-        if key not in proposed and row.method != "owner" and row.status != "withdrawn":
+        if key not in proposed and row.method not in PRESERVED_METHODS and row.status != "withdrawn":
             row.status = "withdrawn"
             row.reason = "evidence_no_longer_supported"
             row.decided_at = now

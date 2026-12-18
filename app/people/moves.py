@@ -6,7 +6,8 @@ from datetime import date
 
 from sqlmodel import Session, select
 
-from app.models import Institution, OfficeMove, Official, Position, utcnow
+from app.models import Institution, OfficeMove, OfficeSeat, Official, Position, utcnow
+from app.people.succession import reconcile_seat_statuses
 from app.people.temporal import is_knowledge_graph
 
 
@@ -117,9 +118,15 @@ def approve_move(session: Session, move_id: int, *, note: str | None = None, aut
             session.add(existing)
             move.resulting_position_id = existing.id
         else:
+            seat_obj = (
+                session.exec(select(OfficeSeat).where(OfficeSeat.slug == move.to_seat_slug)).first()
+                if move.to_seat_slug
+                else None
+            )
             pos = Position(
                 official_id=move.official_id,
                 institution_id=move.to_institution_id,
+                seat_id=seat_obj.id if seat_obj else None,
                 title=move.to_title,
                 seat_slug=move.to_seat_slug,
                 is_acting=move.to_is_acting,
@@ -142,6 +149,7 @@ def approve_move(session: Session, move_id: int, *, note: str | None = None, aut
     move.review_note = note
     session.add(move)
     session.commit()
+    reconcile_seat_statuses(session)
     session.refresh(move)
     return move
 

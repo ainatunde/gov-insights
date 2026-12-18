@@ -5,10 +5,11 @@ import json
 import os
 import tempfile
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import sqlalchemy as sa
 from fpdf import FPDF
 from sqlalchemy import desc, func
 from sqlmodel import Session, select
@@ -19,9 +20,11 @@ from app.guardian.checks import run_all_checks
 from app.models import (
     ActivityEvent,
     CuratedItem,
+    CuratedItemOfficial,
     EducationRecord,
     GeneratedReport,
     GkgArticle,
+    GkgArticleOfficial,
     Institution,
     OfficeMove,
     Official,
@@ -385,12 +388,147 @@ def _render_table(
     pdf.set_y(pdf.get_y() + 4)
 
 
+def _verified_official_clause() -> Any:
+    return sa.and_(
+        Official.publication_status == "verified",
+        Official.active == True,  # noqa: E712
+    )
+
+
+def _date_or_dt_clauses(
+    date_col: Any,
+    dt_col: Any,
+    period_start: date | None,
+    period_end: date | None,
+) -> list[Any]:
+    """Filter rows where `date_col` (or fallback `dt_col`) falls within [period_start, period_end]."""
+    clauses: list[Any] = []
+    if period_start is not None:
+        start_dt = datetime(period_start.year, period_start.month, period_start.day, tzinfo=timezone.utc)
+        clauses.append(
+            sa.or_(
+                sa.and_(date_col.is_not(None), date_col >= period_start),
+                sa.and_(date_col.is_(None), dt_col >= start_dt),
+            )
+        )
+    if period_end is not None:
+        end_excl_dt = (
+            datetime(period_end.year, period_end.month, period_end.day, tzinfo=timezone.utc)
+            + timedelta(days=1)
+        )
+        clauses.append(
+            sa.or_(
+                sa.and_(date_col.is_not(None), date_col <= period_end),
+                sa.and_(date_col.is_(None), dt_col < end_excl_dt),
+            )
+        )
+    return clauses
+
+
+def _dt_or_dt_clauses(
+    primary_dt_col: Any,
+    fallback_dt_col: Any,
+    period_start: date | None,
+    period_end: date | None,
+) -> list[Any]:
+    """Filter rows where `primary_dt_col` (or fallback `fallback_dt_col`) falls within [period_start, period_end]."""
+    clauses: list[Any] = []
+    if period_start is not None:
+        start_dt = datetime(period_start.year, period_start.month, period_start.day, tzinfo=timezone.utc)
+        clauses.append(
+            sa.or_(
+                sa.and_(primary_dt_col.is_not(None), primary_dt_col >= start_dt),
+                sa.and_(primary_dt_col.is_(None), fallback_dt_col >= start_dt),
+            )
+        )
+    if period_end is not None:
+        end_excl_dt = (
+            datetime(period_end.year, period_end.month, period_end.day, tzinfo=timezone.utc)
+            + timedelta(days=1)
+        )
+        clauses.append(
+            sa.or_(
+                sa.and_(primary_dt_col.is_not(None), primary_dt_col < end_excl_dt),
+                sa.and_(primary_dt_col.is_(None), fallback_dt_col < end_excl_dt),
+            )
+        )
+    return clauses
+
+
+def _period_trending_officials(
+    session: Session,
+    *,
+    period_start: date | None,
+    period_end: date | None,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Compute trending verified officials within [period_start, period_end] or default 7-day window."""
+    if period_start is None and period_end is None:
+        return trending_officials(session, days=7, limit=limit)
+
+    verified_officials = {
+        o.id: o
+        for o in session.exec(select(Official).where(_verified_official_clause()))
+        if o.id is not None
+    }
+    if not verified_officials:
+        return []
+
+    mentions_period: dict[int, int] = defaultdict(int)
+    sentiment_scores: dict[int, list[float]] = defaultdict(list)
+
+    curated_rows = session.exec(
+        select(CuratedItemOfficial.official_id, CuratedItem.sentiment_score)
+        .join(CuratedItem, CuratedItemOfficial.item_id == CuratedItem.id)
+        .where(*_dt_or_dt_clauses(CuratedItem.published_at, CuratedItem.fetched_at, period_start, period_end))
+    )
+    for official_id, score in curated_rows:
+        if official_id not in verified_officials:
+            continue
+        mentions_period[official_id] += 1
+        sentiment_scores[official_id].append(float(score or 0.0))
+
+    gkg_rows = session.exec(
+        select(GkgArticleOfficial.official_id, GkgArticle.tone)
+        .join(GkgArticle, GkgArticleOfficial.article_id == GkgArticle.id)
+        .where(*_dt_or_dt_clauses(GkgArticle.published_at, GkgArticle.fetched_at, period_start, period_end))
+    )
+    for official_id, tone in gkg_rows:
+        if official_id not in verified_officials:
+            continue
+        mentions_period[official_id] += 1
+        sentiment_scores[official_id].append(max(-1.0, min(1.0, float(tone or 0.0) / 10.0)))
+
+    results: list[dict[str, Any]] = []
+    for official_id, count_val in mentions_period.items():
+        if count_val <= 0:
+            continue
+        official = verified_officials[official_id]
+        scores = sentiment_scores.get(official_id) or []
+        avg_sentiment = round(sum(scores) / len(scores), 4) if scores else 0.0
+        label = "positive" if avg_sentiment >= 0.05 else ("negative" if avg_sentiment <= -0.05 else "neutral")
+        results.append(
+            {
+                "official": official.model_dump(mode="json"),
+                "mentions_7d": count_val,
+                "mentions_24h": 0,
+                "avg_sentiment": avg_sentiment,
+                "label": label,
+            }
+        )
+
+    results.sort(key=lambda row: (row["mentions_7d"], row["avg_sentiment"]), reverse=True)
+    return results[:limit]
+
+
 def _officials_map(session: Session, ids: set[int]) -> dict[int, Official]:
     if not ids:
         return {}
     return {
         o.id: o
-        for o in session.exec(select(Official).where(Official.id.in_(list(ids))))
+        for o in session.exec(
+            select(Official).where(Official.id.in_(list(ids)), _verified_official_clause())
+        )
         if o.id is not None
     }
 
@@ -471,24 +609,46 @@ def _render_moves_list(
         )
 
 
-def _build_nigeria_government_brief(session: Session, pdf: _BriefPDF) -> dict[str, Any]:
+def _build_nigeria_government_brief(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
     officials_count = session.exec(
-        select(func.count(Official.id)).where(
-            Official.active == True,  # noqa: E712
-            Official.publication_status == "verified",
-        )
+        select(func.count(Official.id)).where(_verified_official_clause())
     ).one()
-    positions_count = session.exec(select(func.count(Position.id)).where(current_clause())).one()
+    positions_count = session.exec(
+        select(func.count(Position.id))
+        .join(Official, Position.official_id == Official.id)
+        .where(current_clause(), _verified_official_clause())
+    ).one()
     institutions_count = session.exec(
         select(func.count(Institution.id)).where(Institution.active == True)  # noqa: E712
     ).one()
-    curated_count = session.exec(select(func.count(CuratedItem.id))).one()
-    gkg_count = session.exec(select(func.count(GkgArticle.id))).one()
+    curated_count = session.exec(
+        select(func.count(CuratedItem.id)).where(
+            *_dt_or_dt_clauses(CuratedItem.published_at, CuratedItem.fetched_at, period_start, period_end)
+        )
+    ).one()
+    gkg_count = session.exec(
+        select(func.count(GkgArticle.id)).where(
+            *_dt_or_dt_clauses(GkgArticle.published_at, GkgArticle.fetched_at, period_start, period_end)
+        )
+    ).one()
 
-    trending = trending_officials(session, days=7, limit=10)
+    trending = _period_trending_officials(
+        session, period_start=period_start, period_end=period_end, limit=10
+    )
     moves = list(
         session.exec(
             select(OfficeMove)
+            .join(Official, OfficeMove.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                *_date_or_dt_clauses(OfficeMove.effective_on, OfficeMove.created_at, period_start, period_end),
+            )
             .order_by(desc(OfficeMove.effective_on), desc(OfficeMove.created_at))
             .limit(10)
         )
@@ -507,9 +667,14 @@ def _build_nigeria_government_brief(session: Session, pdf: _BriefPDF) -> dict[st
     )
 
     # 1. Media Coverage Velocity
+    velocity_title = (
+        "Media Coverage Velocity (7-Day Window)"
+        if period_start is None and period_end is None
+        else "Media Coverage Velocity (Period Window)"
+    )
     _render_section_header(
         pdf,
-        "Media Coverage Velocity (7-Day Window)",
+        velocity_title,
         f"Aggregated across {curated_count} curated news items and {gkg_count} GDELT GKG records.",
     )
     if trending:
@@ -527,12 +692,12 @@ def _build_nigeria_government_brief(session: Session, pdf: _BriefPDF) -> dict[st
             )
         _render_table(
             pdf,
-            ["Official", "Party", "7d Mentions", "24h", "Avg Tone"],
+            ["Official", "Party", "Mentions" if (period_start or period_end) else "7d Mentions", "24h", "Avg Tone"],
             t_rows,
             [0.36, 0.14, 0.14, 0.10, 0.26],
         )
     else:
-        _render_empty(pdf, "No official media mentions recorded in the last 7 days.")
+        _render_empty(pdf, "No official media mentions recorded in the selected window.")
 
     # 2. Recent Office Moves
     _render_section_header(
@@ -577,6 +742,7 @@ def _build_nigeria_government_brief(session: Session, pdf: _BriefPDF) -> dict[st
         "verified_officials": officials_count,
         "current_positions": positions_count,
         "active_institutions": institutions_count,
+        "curated_items_count": curated_count,
         "open_vacancies": len(vacancies),
         "trending_count": len(trending),
         "recent_moves_count": len(moves),
@@ -584,11 +750,25 @@ def _build_nigeria_government_brief(session: Session, pdf: _BriefPDF) -> dict[st
     }
 
 
-def _build_appointments_tracker(session: Session, pdf: _BriefPDF) -> dict[str, Any]:
+def _build_appointments_tracker(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    move_period_clauses = _date_or_dt_clauses(
+        OfficeMove.effective_on, OfficeMove.created_at, period_start, period_end
+    )
     approved_moves = list(
         session.exec(
             select(OfficeMove)
-            .where(OfficeMove.status == "approved")
+            .join(Official, OfficeMove.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                OfficeMove.status == "approved",
+                *move_period_clauses,
+            )
             .order_by(desc(OfficeMove.effective_on), desc(OfficeMove.created_at))
             .limit(15)
         )
@@ -596,7 +776,12 @@ def _build_appointments_tracker(session: Session, pdf: _BriefPDF) -> dict[str, A
     pending_moves = list(
         session.exec(
             select(OfficeMove)
-            .where(OfficeMove.status == "pending")
+            .join(Official, OfficeMove.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                OfficeMove.status == "pending",
+                *move_period_clauses,
+            )
             .order_by(desc(OfficeMove.effective_on), desc(OfficeMove.created_at))
             .limit(15)
         )
@@ -604,7 +789,8 @@ def _build_appointments_tracker(session: Session, pdf: _BriefPDF) -> dict[str, A
     acting_positions = list(
         session.exec(
             select(Position)
-            .where(current_clause(), Position.is_acting == True)  # noqa: E712
+            .join(Official, Position.official_id == Official.id)
+            .where(_verified_official_clause(), current_clause(), Position.is_acting == True)  # noqa: E712
             .order_by(desc(Position.started_on), Position.title)
         )
     )
@@ -686,7 +872,13 @@ def _build_appointments_tracker(session: Session, pdf: _BriefPDF) -> dict[str, A
     }
 
 
-def _build_judiciary_report(session: Session, pdf: _BriefPDF) -> dict[str, Any]:
+def _build_judiciary_report(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
     courts = list(
         session.exec(
             select(Institution)
@@ -701,16 +893,30 @@ def _build_judiciary_report(session: Session, pdf: _BriefPDF) -> dict[str, Any]:
         judge_positions = list(
             session.exec(
                 select(Position)
-                .where(Position.institution_id.in_(list(court_map)), current_clause())
+                .join(Official, Position.official_id == Official.id)
+                .where(
+                    _verified_official_clause(),
+                    Position.institution_id.in_(list(court_map)),
+                    current_clause(),
+                )
                 .order_by(Position.institution_id, Position.title)
             )
         )
 
-    alerts = judicial_retirement_alerts(session)
+    raw_alerts = judicial_retirement_alerts(session)
+    alert_off_ids = {a["official_id"] for a in raw_alerts if a.get("official_id") is not None}
+    verified_alert_officials = _officials_map(session, alert_off_ids)
+    alerts = [a for a in raw_alerts if a.get("official_id") in verified_alert_officials]
+
     events = list(
         session.exec(
             select(ActivityEvent)
-            .where(ActivityEvent.kind.in_(["ruling", "tribunal"]))
+            .join(Official, ActivityEvent.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                ActivityEvent.kind.in_(["ruling", "tribunal"]),
+                *_date_or_dt_clauses(ActivityEvent.event_date, ActivityEvent.created_at, period_start, period_end),
+            )
             .order_by(desc(ActivityEvent.event_date), desc(ActivityEvent.created_at))
             .limit(15)
         )
@@ -788,8 +994,15 @@ def _build_judiciary_report(session: Session, pdf: _BriefPDF) -> dict[str, Any]:
                 )
             )
         )
-        cohort_links = [
+        candidate_links = [
             r for r in rel_rows if r.official_a_id in judge_ids or r.official_b_id in judge_ids
+        ]
+        peer_ids = {r.official_a_id for r in candidate_links} | {r.official_b_id for r in candidate_links}
+        verified_peers = _officials_map(session, peer_ids)
+        cohort_links = [
+            r
+            for r in candidate_links
+            if r.official_a_id in verified_peers and r.official_b_id in verified_peers
         ]
     else:
         cohort_links = []
@@ -888,11 +1101,22 @@ def _build_judiciary_report(session: Session, pdf: _BriefPDF) -> dict[str, Any]:
     }
 
 
-def _build_nass_party_monitor(session: Session, pdf: _BriefPDF) -> dict[str, Any]:
+def _build_nass_party_monitor(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
     events = list(
         session.exec(
             select(ActivityEvent)
-            .where(ActivityEvent.kind.in_(["bill", "hearing"]))
+            .join(Official, ActivityEvent.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                ActivityEvent.kind.in_(["bill", "hearing"]),
+                *_date_or_dt_clauses(ActivityEvent.event_date, ActivityEvent.created_at, period_start, period_end),
+            )
             .order_by(desc(ActivityEvent.event_date), desc(ActivityEvent.created_at))
             .limit(15)
         )
@@ -900,6 +1124,11 @@ def _build_nass_party_monitor(session: Session, pdf: _BriefPDF) -> dict[str, Any
     memberships = list(
         session.exec(
             select(PartyMembership)
+            .join(Official, PartyMembership.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                *_date_or_dt_clauses(PartyMembership.started_on, PartyMembership.created_at, period_start, period_end),
+            )
             .order_by(desc(PartyMembership.started_on), desc(PartyMembership.created_at))
         )
     )
@@ -917,8 +1146,12 @@ def _build_nass_party_monitor(session: Session, pdf: _BriefPDF) -> dict[str, Any
     all_moves = list(
         session.exec(
             select(OfficeMove)
+            .join(Official, OfficeMove.official_id == Official.id)
+            .where(
+                _verified_official_clause(),
+                *_date_or_dt_clauses(OfficeMove.effective_on, OfficeMove.created_at, period_start, period_end),
+            )
             .order_by(desc(OfficeMove.effective_on), desc(OfficeMove.created_at))
-            .limit(60)
         )
     )
     leg_moves = [
@@ -1057,25 +1290,56 @@ def generate_report_pdf(
     report_type: str,
     *,
     period_label: str | None = None,
+    period_start: date | None = None,
+    period_end: date | None = None,
     persist: bool = True,
+    force: bool = False,
 ) -> tuple[bytes, GeneratedReport | None]:
     """Generate a Gov Insights Pro intelligence brief PDF and optionally persist it."""
     if report_type not in REPORT_CATALOG:
         raise ValueError(
             f"Unsupported report_type {report_type!r}. Expected one of: {', '.join(REPORT_CATALOG)}"
         )
+    if period_start is not None and period_end is not None and period_start > period_end:
+        raise ValueError("period_start must not be after period_end")
+
+    if persist and not force and period_start is not None and period_end is not None:
+        existing = session.exec(
+            select(GeneratedReport)
+            .where(
+                GeneratedReport.report_type == report_type,
+                GeneratedReport.period_start == period_start,
+                GeneratedReport.period_end == period_end,
+            )
+            .order_by(desc(GeneratedReport.id))
+        ).first()
+        if existing is not None and existing.file_path:
+            existing_path = Path(existing.file_path)
+            if existing_path.is_file():
+                return existing_path.read_bytes(), existing
 
     meta = REPORT_CATALOG[report_type]
     now = utcnow()
-    resolved_period = (period_label or "").strip() or _default_period_label(meta["cadence"], now)
+    if (period_label or "").strip():
+        resolved_period = (period_label or "").strip()
+    elif period_start is not None and period_end is not None:
+        resolved_period = f"{period_start.isoformat()} to {period_end.isoformat()}"
+    elif period_start is not None:
+        resolved_period = f"From {period_start.isoformat()}"
+    elif period_end is not None:
+        resolved_period = f"Through {period_end.isoformat()}"
+    else:
+        resolved_period = _default_period_label(meta["cadence"], now)
 
     pdf = _BriefPDF(title=meta["title"], generated_at=now)
     pdf.add_page()
     _render_banner(pdf, meta, resolved_period)
 
     builder = _BUILDERS[report_type]
-    summary_payload = builder(session, pdf)
+    summary_payload = builder(session, pdf, period_start=period_start, period_end=period_end)
     summary_payload["period_label"] = resolved_period
+    summary_payload["period_start"] = period_start.isoformat() if period_start else None
+    summary_payload["period_end"] = period_end.isoformat() if period_end else None
     summary_payload["generated_at"] = now.isoformat()
 
     pdf_bytes = bytes(pdf.output())
@@ -1091,6 +1355,8 @@ def generate_report_pdf(
     record = GeneratedReport(
         report_type=report_type,
         period_label=resolved_period,
+        period_start=period_start,
+        period_end=period_end,
         title=meta["title"],
         file_path=str(target),
         bytes_size=len(pdf_bytes),

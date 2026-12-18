@@ -59,7 +59,7 @@ from app.models import (
 from app.people.merge import MergeError, merge_officials
 from app.people.moves import MoveError, approve_move, reject_move
 from app.people.normalize import normalize_name, official_slug, strip_honorifics
-from app.people.succession import predecessors_and_successors, seat_timeline, vacant_seats
+from app.people.succession import predecessors_and_successors, reconcile_seat_statuses, seat_coverage_summary, seat_timeline, vacant_seats
 from app.people.temporal import current_clause, judicial_retirement_alerts, reconcile as reconcile_temporal
 from app.relationships.graph import ego_network, find_paths, shared_connections
 from app.relationships.inference import reconcile_relationships, relation_key
@@ -308,7 +308,13 @@ def official_detail(
     correction_saved: int = Query(default=0),
     session: Session = Depends(get_session),
 ):
-    official = session.exec(select(Official).where(Official.slug == slug)).first()
+    official = session.exec(
+        select(Official).where(
+            Official.slug == slug,
+            Official.active == True,
+            Official.publication_status == "verified",
+        )
+    ).first()
     if not official or official.id is None:
         return templates.TemplateResponse(
             request,
@@ -419,7 +425,13 @@ def official_follow_post(
     _: None = Depends(rate_limit("follow")),
     session: Session = Depends(get_session),
 ):
-    official = session.exec(select(Official).where(Official.slug == slug)).first()
+    official = session.exec(
+        select(Official).where(
+            Official.slug == slug,
+            Official.active == True,
+            Official.publication_status == "verified",
+        )
+    ).first()
     if not official or official.id is None:
         return RedirectResponse("/officials", status_code=303)
     if email.strip():
@@ -438,7 +450,13 @@ def official_correction_post(
     _: None = Depends(rate_limit("correction")),
     session: Session = Depends(get_session),
 ):
-    official = session.exec(select(Official).where(Official.slug == slug)).first()
+    official = session.exec(
+        select(Official).where(
+            Official.slug == slug,
+            Official.active == True,
+            Official.publication_status == "verified",
+        )
+    ).first()
     if not official or official.id is None:
         return RedirectResponse("/officials", status_code=303)
     submit_correction(
@@ -842,13 +860,12 @@ def admin_logout():
     return resp
 
 
-@router.get("/admin", response_class=HTMLResponse)
-def admin_console(
-    request: Request,
-    msg: str = Query(default=""),
-    _: None = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
+def _build_admin_context(
+    session: Session,
+    *,
+    msg: str = "",
+    created_pro_key: str | None = None,
+) -> dict:
     off_map = {o.id: o for o in session.exec(select(Official))}
     inst_map = {i.id: i for i in session.exec(select(Institution))}
     pending_moves = [
@@ -872,28 +889,34 @@ def admin_console(
     )
     pro_keys = list(session.exec(select(SubscriberKey).order_by(SubscriberKey.id.desc()).limit(30)))
     pro_inquiries = list(session.exec(select(ProInquiry).order_by(ProInquiry.id.desc()).limit(30)))
+    return {
+        "title": "Admin Console — Gov Insights",
+        "active_nav": "admin",
+        "pending_moves": pending_moves,
+        "pending_corrections": pending_corrections,
+        "guardian_report": run_all_checks(session),
+        "sources": sources,
+        "retirement_alerts": judicial_retirement_alerts(session),
+        "recent_runs": recent_runs,
+        "officials_list": officials_list,
+        "institutions_list": institutions_list[:200],
+        "states_list": states_list,
+        "pro_keys": pro_keys,
+        "pro_inquiries": pro_inquiries,
+        "org_types": ORG_TYPES,
+        "action_message": msg or None,
+        "created_pro_key": created_pro_key,
+    }
 
-    return templates.TemplateResponse(
-        request,
-        "admin.html",
-        {
-            "title": "Admin Console — Gov Insights",
-            "active_nav": "admin",
-            "pending_moves": pending_moves,
-            "pending_corrections": pending_corrections,
-            "guardian_report": run_all_checks(session),
-            "sources": sources,
-            "retirement_alerts": judicial_retirement_alerts(session),
-            "recent_runs": recent_runs,
-            "officials_list": officials_list,
-            "institutions_list": institutions_list[:200],
-            "states_list": states_list,
-            "pro_keys": pro_keys,
-            "pro_inquiries": pro_inquiries,
-            "org_types": ORG_TYPES,
-            "action_message": msg or None,
-        },
-    )
+
+@router.get("/admin", response_class=HTMLResponse)
+def admin_console(
+    request: Request,
+    msg: str = Query(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    return templates.TemplateResponse(request, "admin.html", _build_admin_context(session, msg=msg))
 
 
 @router.post("/admin/officials/add")
@@ -1134,6 +1157,7 @@ def admin_reject_correction(
 @router.post("/admin/jobs/reconcile-relations")
 def admin_reconcile_relations(_: None = Depends(require_admin), session: Session = Depends(get_session)):
     reconcile_temporal(session)
+    reconcile_seat_statuses(session)
     summary = reconcile_relationships(session)
     return RedirectResponse("/admin?msg=" + quote_plus(f"Reconciled relationships: {json.dumps(summary)}"), status_code=303)
 
@@ -1165,8 +1189,9 @@ def admin_run_curation(_: None = Depends(require_admin), session: Session = Depe
     return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
 
 
-@router.post("/admin/pro/keys/create")
+@router.post("/admin/pro/keys/create", response_class=HTMLResponse)
 def admin_create_pro_key(
+    request: Request,
     org_name: str = Form(...),
     org_type: str = Form(default="other"),
     email: str = Form(...),
@@ -1181,8 +1206,15 @@ def admin_create_pro_key(
         email=email,
         plan_tier=plan_tier,
     )
-    msg = f"Created {row.plan_tier.upper()} key for {row.org_name}: {raw_key}"
-    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+    return templates.TemplateResponse(
+        request,
+        "admin.html",
+        _build_admin_context(
+            session,
+            msg=f"Created {row.plan_tier.upper()} key for {row.org_name}. Copy the one-time key below.",
+            created_pro_key=raw_key,
+        ),
+    )
 
 
 @router.get("/seats", response_class=HTMLResponse)
@@ -1191,6 +1223,7 @@ def seats_explorer(
     seat: str = Query(default=""),
     session: Session = Depends(get_session),
 ):
+    coverage_summary = seat_coverage_summary(session)
     vacancies = vacant_seats(session)
     all_seat_slugs = sorted(
         {
@@ -1230,6 +1263,7 @@ def seats_explorer(
         {
             "title": "Seats, Vacancies & Succession — Gov Insights",
             "active_nav": "seats",
+            "coverage_summary": coverage_summary,
             "vacancies": vacancies,
             "seats": seats,
             "selected_seat": selected_seat,
@@ -1321,12 +1355,21 @@ def pro_inquiry_post(
 def pro_download_report_pdf(
     report_type: str,
     period: str = Query(default=""),
+    period_start: date | None = Query(default=None),
+    period_end: date | None = Query(default=None),
     _: object = Depends(require_entitlement(Feature.PRO_REPORTS_WEEKLY)),
     session: Session = Depends(get_session),
 ):
     if report_type not in REPORT_CATALOG:
         return Response(status_code=404)
-    pdf_bytes, _ = generate_report_pdf(session, report_type, period_label=period or None, persist=True)
+    pdf_bytes, _ = generate_report_pdf(
+        session,
+        report_type,
+        period_label=period or None,
+        period_start=period_start,
+        period_end=period_end,
+        persist=True,
+    )
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

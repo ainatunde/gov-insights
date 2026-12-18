@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import subprocess
 import sys
 from datetime import date
 from pathlib import Path
-from urllib.parse import unquote_plus
 
 import pytest
 from fastapi.testclient import TestClient
@@ -508,7 +508,7 @@ def test_seats_explorer_pro_hub_inquiry_and_admin_key_creation(
         assert inquiries[0].org_name == "Abuja Policy Forum"
         assert inquiries[0].email == "kemi@abujapolicy.example.ng"
 
-        # /admin/pro/keys/create with same-origin creates SubscriberKey and flashes raw key
+        # /admin/pro/keys/create renders admin.html directly (200) without putting raw key in URL
         create_resp = client.post(
             "/admin/pro/keys/create",
             headers={"Origin": "http://testserver"},
@@ -520,12 +520,12 @@ def test_seats_explorer_pro_hub_inquiry_and_admin_key_creation(
             },
             follow_redirects=False,
         )
-        assert create_resp.status_code == 303
-        location = create_resp.headers["location"]
-        assert location.startswith("/admin?msg=")
-        flashed_msg = unquote_plus(location.split("msg=", 1)[1])
-        assert "Created PRO key for Lagos Law Partners: gi_pro_" in flashed_msg
-        flashed_raw_key = flashed_msg.split(": ", 1)[1].strip()
+        assert create_resp.status_code == 200
+        assert "location" not in create_resp.headers
+        assert "Created PRO key for Lagos Law Partners" in create_resp.text
+        match = re.search(r"gi_pro_[A-Za-z0-9_-]+", create_resp.text)
+        assert match is not None
+        flashed_raw_key = match.group(0)
 
         sub_row = seeded_session.exec(
             select(SubscriberKey).where(SubscriberKey.email == "research@lagoslaw.example.ng")
@@ -603,7 +603,7 @@ def test_alembic_upgrade_head_creates_step3_tables(tmp_path: Path):
         text=True,
     )
     assert cur.returncode == 0, f"alembic current failed:\n{cur.stdout}\n{cur.stderr}"
-    assert "276baf933cd9" in cur.stdout
+    assert "8c4e266069c7" in cur.stdout
 
     chk = subprocess.run(
         [sys.executable, "-m", "alembic", "check"],

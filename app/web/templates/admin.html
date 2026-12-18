@@ -51,6 +51,12 @@
   {{ action_message }}
 </div>
 {% endif %}
+{% if created_pro_key %}
+<div class="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 shadow-xs" role="status">
+  <p class="font-bold">Copy this one-time Gov Insights Pro key now (never stored in plain text or URLs):</p>
+  <p class="mt-1 font-mono text-xs bg-white border border-amber-200 rounded px-2.5 py-1.5 select-all break-all">{{ created_pro_key }}</p>
+</div>
+{% endif %}
 
 <!-- Guardian Integrity Report -->
 <section class="mt-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">

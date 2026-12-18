@@ -26,6 +26,9 @@ log = logging.getLogger("curation.career_news")
 
 _SPACE_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^\w\s-]+")
+_TITLE_STOPWORDS = frozenset(
+    {"of", "the", "for", "and", "in", "on", "at", "to", "as", "a", "an", "by", "from", "with", "de"}
+)
 
 # Strip trailing journalistic clauses from extracted role/institution spans.
 _TRAILING_CLAUSE_RE = re.compile(
@@ -140,6 +143,45 @@ def _fold(text: str) -> str:
     ascii_text = fold_ascii(text or "").lower()
     ascii_text = _NON_ALNUM_RE.sub(" ", ascii_text)
     return _SPACE_RE.sub(" ", ascii_text).strip()
+
+
+def _meaningful_title_tokens(text: str) -> set[str]:
+    return {tok for tok in _fold(text).split() if len(tok) >= 2 and tok not in _TITLE_STOPWORDS}
+
+
+def _title_match_score(pos_title: str, role_title: str) -> int:
+    norm_pos = _fold(pos_title)
+    norm_role = _fold(role_title)
+    if not norm_pos or not norm_role:
+        return 0
+    if norm_pos == norm_role:
+        return 1000
+    overlap = len(_meaningful_title_tokens(norm_pos) & _meaningful_title_tokens(norm_role))
+    return overlap if overlap >= 2 else 0
+
+
+def _match_departure_position_id(
+    open_positions: list[Position],
+    to_institution_id: int | None,
+    role_title: str,
+) -> int | None:
+    """Match an open position strictly by institution or >=2 shared meaningful title tokens."""
+    if to_institution_id is not None:
+        inst_matches = [p for p in open_positions if p.institution_id == to_institution_id and p.id is not None]
+        if inst_matches:
+            best = max(inst_matches, key=lambda p: _title_match_score(p.title, role_title))
+            return best.id
+
+    scored = [
+        (score, p)
+        for p in open_positions
+        if p.id is not None and (score := _title_match_score(p.title, role_title)) > 0
+    ]
+    if scored:
+        best_score, best_pos = max(scored, key=lambda pair: pair[0])
+        if best_score > 0:
+            return best_pos.id
+    return None
 
 
 def _map_verb_move_kind(verb: str) -> str:
@@ -448,18 +490,19 @@ def process_curated_moves(session: Session, *, items: list[CuratedItem] | None =
         is_departure = move_kind in ("resignation", "retirement", "removal", "suspension")
         from_pos_id: int | None = None
         if is_departure:
-            open_pos_q = select(Position).where(
-                Position.official_id == official.id,
-                Position.ended_on.is_(None),
+            open_positions = list(
+                session.exec(
+                    select(Position).where(
+                        Position.official_id == official.id,
+                        Position.ended_on.is_(None),
+                    )
+                )
             )
-            if inst is not None and inst.id is not None:
-                matched_pos = session.exec(open_pos_q.where(Position.institution_id == inst.id)).first()
-                if matched_pos:
-                    from_pos_id = matched_pos.id
-            if from_pos_id is None:
-                any_open = session.exec(open_pos_q).first()
-                if any_open:
-                    from_pos_id = any_open.id
+            from_pos_id = _match_departure_position_id(
+                open_positions,
+                inst.id if inst is not None else None,
+                extracted["role_title"],
+            )
 
         full_text = f"{item.title}. {item.summary or ''}".strip()
         excerpt = " ".join(full_text.split())[:600]

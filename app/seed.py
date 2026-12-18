@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlmodel import Session, select
 
 from app.database import engine, init_db
-from app.models import AdminRegion, Country, Institution, Source, SourceType
+from app.models import AdminRegion, Country, Institution, OfficeSeat, Source, SourceType
 from app.people.normalize import normalize_name, slugify
 
 log = logging.getLogger("gov_insights.seed")
@@ -89,6 +89,79 @@ CORE_SOURCES: list[dict[str, object]] = [
     {"slug": "wikidata-ng", "name": "Wikidata / Wikipedia", "source_type": SourceType.WIKIDATA.value, "url": "https://www.wikidata.org/w/api.php", "weight": 0.8},
 ]
 
+CORE_SEATS: list[dict[str, str]] = [
+    {
+        "slug": "president-of-nigeria",
+        "title": "President of Nigeria",
+        "institution_slug": "presidency-of-nigeria",
+        "branch": "executive",
+        "mandate_kind": "elected",
+    },
+    {
+        "slug": "vice-president-of-nigeria",
+        "title": "Vice President of Nigeria",
+        "institution_slug": "presidency-of-nigeria",
+        "branch": "executive",
+        "mandate_kind": "elected",
+    },
+    {
+        "slug": "chief-justice-of-nigeria",
+        "title": "Chief Justice of Nigeria",
+        "institution_slug": "supreme-court-of-nigeria",
+        "branch": "judicial",
+        "mandate_kind": "appointed",
+    },
+    {
+        "slug": "president-of-the-court-of-appeal",
+        "title": "President of the Court of Appeal",
+        "institution_slug": "court-of-appeal-nigeria",
+        "branch": "judicial",
+        "mandate_kind": "appointed",
+    },
+    {
+        "slug": "senate-president-of-nigeria",
+        "title": "President of the Senate",
+        "institution_slug": "senate-of-nigeria",
+        "branch": "legislative",
+        "mandate_kind": "elected",
+    },
+    {
+        "slug": "speaker-house-of-representatives-nigeria",
+        "title": "Speaker of the House of Representatives",
+        "institution_slug": "house-of-representatives-nigeria",
+        "branch": "legislative",
+        "mandate_kind": "elected",
+    },
+]
+
+
+def _ensure_seat(
+    session: Session,
+    existing_seats: dict[str, OfficeSeat],
+    *,
+    slug: str,
+    title: str,
+    institution_id: int,
+    region_id: int | None,
+    branch: str,
+    mandate_kind: str,
+) -> int:
+    if slug in existing_seats:
+        return 0
+    seat = OfficeSeat(
+        slug=slug,
+        title=title,
+        institution_id=institution_id,
+        region_id=region_id,
+        branch=branch,
+        mandate_kind=mandate_kind,
+        expected_occupants=1,
+        occupancy_status="incumbent_unknown",
+    )
+    session.add(seat)
+    existing_seats[slug] = seat
+    return 1
+
 
 def _upsert_institution(session: Session, *, slug: str, name: str, kind: str, region_id: int | None = None, website: str | None = None) -> Institution:
     existing = session.exec(select(Institution).where(Institution.slug == slug)).first()
@@ -109,7 +182,7 @@ def _upsert_institution(session: Session, *, slug: str, name: str, kind: str, re
 
 
 def seed(session: Session) -> dict[str, int]:
-    """Idempotently seed Nigeria reference geography (6 zones, 37 states/FCT, 774 LGAs), institutions, and sources."""
+    """Idempotently seed Nigeria reference geography (6 zones, 37 states/FCT, 774 LGAs), institutions, seats, and sources."""
     if not session.get(Country, "NG"):
         session.add(Country(code="NG", name="Nigeria", timezone="Africa/Lagos", active=True))
         session.flush()
@@ -118,8 +191,9 @@ def seed(session: Session) -> dict[str, int]:
     existing_regions = {r.slug: r for r in session.exec(select(AdminRegion))}
     existing_insts = {i.slug: i for i in session.exec(select(Institution))}
     existing_sources = {s.slug: s for s in session.exec(select(Source))}
+    existing_seats = {s.slug: s for s in session.exec(select(OfficeSeat))}
 
-    zones_added = states_added = lgas_added = insts_added = sources_added = 0
+    zones_added = states_added = lgas_added = insts_added = sources_added = seats_added = 0
 
     for zone_data in raw["zones"]:
         z_slug = zone_data["slug"]
@@ -151,9 +225,10 @@ def seed(session: Session) -> dict[str, int]:
 
             # Each state has a State Government + State High Court institution
             gov_slug = f"{s_slug}-state-government"
-            if gov_slug not in existing_insts:
+            gov_inst = existing_insts.get(gov_slug)
+            if gov_inst is None:
                 gov_name = "Federal Capital Territory Administration" if s_slug == "fct" else f"{st_data['name']} State Government"
-                inst = Institution(
+                gov_inst = Institution(
                     slug=gov_slug,
                     name=gov_name,
                     normalized_name=normalize_name(gov_name),
@@ -161,9 +236,34 @@ def seed(session: Session) -> dict[str, int]:
                     country_code="NG",
                     region_id=state_obj.id,
                 )
-                session.add(inst)
-                existing_insts[gov_slug] = inst
+                session.add(gov_inst)
+                session.flush()
+                existing_insts[gov_slug] = gov_inst
                 insts_added += 1
+
+            if gov_inst.id is not None:
+                if s_slug == "fct":
+                    seats_added += _ensure_seat(
+                        session,
+                        existing_seats,
+                        slug="minister-of-fct",
+                        title="Minister of the Federal Capital Territory",
+                        institution_id=gov_inst.id,
+                        region_id=state_obj.id,
+                        branch="executive",
+                        mandate_kind="appointed",
+                    )
+                else:
+                    seats_added += _ensure_seat(
+                        session,
+                        existing_seats,
+                        slug=f"governor-{s_slug}",
+                        title=f"Governor of {st_data['name']} State",
+                        institution_id=gov_inst.id,
+                        region_id=state_obj.id,
+                        branch="executive",
+                        mandate_kind="elected",
+                    )
 
             hc_slug = f"{s_slug}-high-court"
             if hc_slug not in existing_insts:
@@ -197,13 +297,14 @@ def seed(session: Session) -> dict[str, int]:
                     lgas_added += 1
 
                 council_slug = f"{l_slug}-lga-council"
-                if council_slug not in existing_insts:
+                council_inst = existing_insts.get(council_slug)
+                if council_inst is None:
                     c_name = (
                         f"{lga_data['name']} Area Council"
                         if s_slug == "fct"
                         else f"{lga_data['name']} Local Government Council ({st_data['name']})"
                     )
-                    inst = Institution(
+                    council_inst = Institution(
                         slug=council_slug,
                         name=c_name,
                         normalized_name=normalize_name(c_name) or slugify(council_slug),
@@ -211,9 +312,27 @@ def seed(session: Session) -> dict[str, int]:
                         country_code="NG",
                         region_id=lga_obj.id,
                     )
-                    session.add(inst)
-                    existing_insts[council_slug] = inst
+                    session.add(council_inst)
+                    session.flush()
+                    existing_insts[council_slug] = council_inst
                     insts_added += 1
+
+                if council_inst.id is not None:
+                    c_title = (
+                        f"Chairman, {lga_data['name']} Area Council"
+                        if s_slug == "fct"
+                        else f"Chairman, {lga_data['name']} LGA ({st_data['name']})"
+                    )
+                    seats_added += _ensure_seat(
+                        session,
+                        existing_seats,
+                        slug=f"chairman-{l_slug}",
+                        title=c_title,
+                        institution_id=council_inst.id,
+                        region_id=lga_obj.id,
+                        branch="local_government",
+                        mandate_kind="elected",
+                    )
 
     for row in CORE_INSTITUTIONS:
         if row["slug"] not in existing_insts:
@@ -224,8 +343,23 @@ def seed(session: Session) -> dict[str, int]:
                 kind=row["kind"],
                 website=row.get("website"),
             )
+            session.flush()
             existing_insts[row["slug"]] = inst
             insts_added += 1
+
+    for seat_row in CORE_SEATS:
+        inst_obj = existing_insts.get(seat_row["institution_slug"])
+        if inst_obj is not None and inst_obj.id is not None:
+            seats_added += _ensure_seat(
+                session,
+                existing_seats,
+                slug=seat_row["slug"],
+                title=seat_row["title"],
+                institution_id=inst_obj.id,
+                region_id=None,
+                branch=seat_row["branch"],
+                mandate_kind=seat_row["mandate_kind"],
+            )
 
     for src in CORE_SOURCES:
         if src["slug"] not in existing_sources:
@@ -249,7 +383,9 @@ def seed(session: Session) -> dict[str, int]:
         "lgas_added": lgas_added,
         "institutions_added": insts_added,
         "sources_added": sources_added,
+        "seats_added": seats_added,
         "total_lgas": sum(1 for r in existing_regions.values() if r.kind == "lga"),
+        "total_seats": len(existing_seats),
     }
 
 
