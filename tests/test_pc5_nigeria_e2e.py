@@ -893,7 +893,7 @@ def test_lekki_deep_sea_port_ppp_dfi_reports_web_guardian_and_alerts(
 
     # Verify Guardian checks run accurately (all 4 project checks pass cleanly)
     guardian_clean = run_all_checks(seeded_session)
-    assert len(guardian_clean["checks"]) == 15
+    assert len(guardian_clean["checks"]) == 16
     clean_by_id = {chk["id"]: chk for chk in guardian_clean["checks"]}
     assert clean_by_id["projects_duplicate_and_attribution_integrity"]["status"] == "pass"
     assert clean_by_id["projects_lifecycle_and_evidence_integrity"]["status"] == "pass"

@@ -695,7 +695,7 @@ def test_four_new_pro_project_reports_and_entitlements(
         "investment-commitments-report",
         "commitment-followup-report",
     )
-    assert len(REPORT_CATALOG) == 13
+    assert len(REPORT_CATALOG) == 14
     for rtype in new_report_types:
         assert rtype in REPORT_CATALOG
 
