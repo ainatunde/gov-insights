@@ -557,7 +557,7 @@ def test_postgres_seed_and_phase1_to_5_operations(
 
             guardian = run_all_checks(session)
             assert guardian["overall"] == "pass", f"Guardian checks failed/warned: {guardian}"
-            assert len(guardian["checks"]) == 16
+            assert len(guardian["checks"]) == 17
     finally:
         # Clean up test-inserted records in reverse FK order so re-runs stay clean
         with Session(pg_engine) as cleanup:

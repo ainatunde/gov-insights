@@ -240,7 +240,7 @@ def test_follow_the_money_ui_api_pro_brief_and_guardian_16(client, seeded_sessio
 
     # Pro brief #14 PDF generation
     assert "decisions-governance-monitor" in REPORT_CATALOG
-    assert len(REPORT_CATALOG) == 14
+    assert len(REPORT_CATALOG) == 15
     pdf_bytes, gen = generate_report_pdf(seeded_session, "decisions-governance-monitor", persist=True)
     assert pdf_bytes.startswith(b"%PDF")
     assert gen.bytes_size > 500
