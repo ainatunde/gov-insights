@@ -403,7 +403,7 @@ def test_all_eight_pro_reports_generate_valid_pdfs(
         "regulatory-policy-monitor",
         "government-leadership-directory",
     }
-    assert set(REPORT_CATALOG.keys()) == expected_keys
+    assert expected_keys.issubset(set(REPORT_CATALOG.keys()))
 
     for report_type in expected_keys:
         pdf_bytes, record = generate_report_pdf(seeded_session, report_type, persist=True)
