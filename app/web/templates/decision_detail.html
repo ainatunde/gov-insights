@@ -1,0 +1,277 @@
+{% extends "base.html" %}
+{% set active_nav = active_nav|default('decisions') %}
+
+{% macro decision_status_badge(status) -%}
+{%- set s = (status or 'announced') | lower -%}
+{%- if s == 'implemented' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-emerald-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>Implemented
+</span>
+{%- elif s in ['in_implementation', 'directive_issued'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-sky-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-sky-600"></span>{{ s | replace('_', ' ') | title }}
+</span>
+{%- elif s == 'announced' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-emerald-700">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Announced
+</span>
+{%- elif s in ['amended', 'suspended'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-amber-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>{{ s | replace('_', ' ') | title }}
+</span>
+{%- elif s == 'reversed' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-red-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-red-600"></span>Reversed
+</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-slate-700">
+  {{ s | replace('_', ' ') | title }}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro verification_badge(v_status) -%}
+{%- set vs = (v_status or 'official_claim') | lower -%}
+{%- if vs in ['independently_corroborated', 'verified_documentary'] -%}
+<span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+  {{ vs | replace('_', ' ') | title }}
+</span>
+{%- elif vs == 'conflicting' -%}
+<span class="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-800">
+  Conflicting
+</span>
+{%- elif vs == 'unverified' -%}
+<span class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+  Unverified
+</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-800">
+  Official Claim
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro fmt_date(val) -%}
+{%- if val is none or val == '' -%}
+—
+{%- elif val.strftime is defined -%}
+{{ val.strftime('%d %b %Y') }}
+{%- else -%}
+{{ val }}
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}{{ decision.title }}{% endblock %}
+
+{% block content %}
+<!-- Breadcrumb -->
+<nav class="mb-4 flex flex-wrap items-center gap-2 text-xs text-slate-500" aria-label="Breadcrumb">
+  <a href="/" class="hover:text-emerald-700">Home</a>
+  <span>/</span>
+  <a href="/decisions" class="hover:text-emerald-700">Decisions</a>
+  <span>/</span>
+  <span class="font-mono font-medium text-slate-800 truncate">{{ decision.canonical_uid or decision.slug }}</span>
+</nav>
+
+<!-- Header Card -->
+<section class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs">
+  <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-5">
+    <div class="min-w-0 flex-1">
+      <div class="flex flex-wrap items-center gap-2">
+        {% if decision.canonical_uid %}
+        <span class="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-700">
+          {{ decision.canonical_uid }}
+        </span>
+        {% endif %}
+        <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+          {{ (decision.decision_kind or 'fec_approval') | replace('_', ' ') | title }}
+        </span>
+        {{ decision_status_badge(decision.implementation_status) }}
+        {% if decision.sector %}
+        <span class="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs font-medium capitalize text-slate-600">
+          {{ decision.sector | replace('_', ' ') }}
+        </span>
+        {% endif %}
+        {{ verification_badge(decision.verification_status) }}
+      </div>
+
+      <h1 class="mt-3 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+        {{ decision.title }}
+      </h1>
+
+      <div class="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600">
+        <span>Announcing Authority: <strong class="font-semibold text-slate-900">{{ decision.announcing_authority }}</strong></span>
+        {% if decision.decision_date %}
+        <span class="text-slate-300">&middot;</span>
+        <span class="tabular-nums">Decision Date: <strong class="font-semibold text-slate-800">{{ fmt_date(decision.decision_date) }}</strong></span>
+        {% endif %}
+        {% if decision.administration_label %}
+        <span class="text-slate-300">&middot;</span>
+        <span>Administration: <strong class="font-semibold text-slate-800">{{ decision.administration_label }}</strong></span>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+      {% if decision.source_url %}
+      <a
+        href="{{ decision.source_url }}"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-emerald-800 transition-colors"
+      >
+        <span>Primary Source</span>
+        <span aria-hidden="true">&nearr;</span>
+      </a>
+      {% endif %}
+      <a href="/decisions" class="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 shadow-xs hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+        &larr; All Decisions
+      </a>
+    </div>
+  </div>
+</section>
+
+<!-- Main Layout -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Summary & Implementation Requirements -->
+  <div class="lg:col-span-7 space-y-6">
+    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Decision summary">
+      <h2 class="text-base font-bold tracking-tight text-slate-900">Decision Summary</h2>
+      {% if decision.summary %}
+      <p class="mt-3 text-sm leading-relaxed text-slate-700 whitespace-pre-line">{{ decision.summary }}</p>
+      {% else %}
+      <p class="mt-3 text-sm text-slate-500">No executive summary recorded for this decision yet.</p>
+      {% endif %}
+    </section>
+
+    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Implementation requirements">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <h2 class="text-base font-bold tracking-tight text-slate-900">Implementation Requirements</h2>
+        {{ decision_status_badge(decision.implementation_status) }}
+      </div>
+      {% if decision.implementation_requirements %}
+      <div class="mt-3 rounded-lg border border-emerald-100 bg-emerald-50/40 p-4 text-sm leading-relaxed text-slate-800 whitespace-pre-line">
+        {{ decision.implementation_requirements }}
+      </div>
+      {% else %}
+      <p class="mt-3 text-sm text-slate-500">No specific implementation conditions or follow-up steps have been indexed from the source text.</p>
+      {% endif %}
+
+      <p class="mt-4 text-xs leading-relaxed text-slate-500 border-t border-slate-100 pt-3">
+        Verification note: Implementation status reflects the latest verified public record. Absence of follow-up news never implies non-implementation.
+      </p>
+    </section>
+  </div>
+
+  <!-- Metadata & Linked Entities Card -->
+  <aside class="lg:col-span-5">
+    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Metadata and linked entities">
+      <h2 class="text-base font-bold tracking-tight text-slate-900 pb-3 border-b border-slate-100">
+        Metadata &amp; Linked Entities
+      </h2>
+
+      <dl class="mt-4 space-y-4 text-sm">
+        <div>
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Responsible Institution</dt>
+          <dd class="mt-1 font-medium text-slate-900">
+            {% if institution %}
+            <a href="/institutions/{{ institution.slug }}" class="text-emerald-700 hover:text-emerald-800 hover:underline">
+              {{ institution.name }}
+            </a>
+            {% else %}
+            <span class="text-slate-400">Not linked</span>
+            {% endif %}
+          </dd>
+        </div>
+
+        <div>
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Jurisdiction / Region</dt>
+          <dd class="mt-1 font-medium text-slate-900">
+            {% if region %}
+            <a href="/regions/{{ region.slug }}" class="text-emerald-700 hover:text-emerald-800 hover:underline">
+              {{ region.name }}
+            </a>
+            {% else %}
+            <span class="text-slate-600">Federal / National</span>
+            {% endif %}
+          </dd>
+        </div>
+
+        <div>
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Attributed Official</dt>
+          <dd class="mt-1 font-medium text-slate-900">
+            {% if official %}
+            <a href="/officials/{{ official.slug }}" class="text-emerald-700 hover:text-emerald-800 hover:underline">
+              {{ official.name }}
+            </a>
+            {% else %}
+            <span class="text-slate-400">Not linked</span>
+            {% endif %}
+          </dd>
+        </div>
+
+        <div>
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Source Public Document</dt>
+          <dd class="mt-1 font-medium text-slate-900">
+            {% if document %}
+            <a href="/documents/{{ document.slug }}" class="text-emerald-700 hover:text-emerald-800 hover:underline">
+              {{ document.title }}
+            </a>
+            {% if document.canonical_uid %}
+            <span class="mt-1 inline-block rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
+              {{ document.canonical_uid }}
+            </span>
+            {% endif %}
+            {% else %}
+            <span class="text-slate-400">Not linked</span>
+            {% endif %}
+          </dd>
+        </div>
+
+        <div>
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Linked Project / Commitment</dt>
+          <dd class="mt-1 font-medium text-slate-900">
+            {% if project %}
+            <a href="/projects/{{ project.slug }}" class="text-emerald-700 hover:text-emerald-800 hover:underline">
+              {{ project.title }}
+            </a>
+            {% if project.canonical_uid %}
+            <span class="mt-1 inline-block rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
+              {{ project.canonical_uid }}
+            </span>
+            {% endif %}
+            {% else %}
+            <span class="text-slate-400">Not linked</span>
+            {% endif %}
+          </dd>
+        </div>
+
+        <div class="grid grid-cols-2 gap-4 pt-3 border-t border-slate-100">
+          <div>
+            <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Decision Date</dt>
+            <dd class="mt-1 text-xs font-semibold tabular-nums text-slate-900">{{ fmt_date(decision.decision_date) }}</dd>
+          </div>
+          <div>
+            <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Effective Date</dt>
+            <dd class="mt-1 text-xs font-semibold tabular-nums text-slate-900">{{ fmt_date(decision.effective_on) }}</dd>
+          </div>
+        </div>
+
+        <div class="pt-3 border-t border-slate-100">
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Source Citation</dt>
+          <dd class="mt-1 text-xs text-slate-700">
+            <span class="font-semibold text-slate-900">{{ decision.source_name }}</span>
+            {% if decision.source_url %}
+            <div class="mt-1">
+              <a href="{{ decision.source_url }}" target="_blank" rel="noopener noreferrer" class="break-all font-medium text-emerald-700 hover:underline">
+                {{ decision.source_url }} &nearr;
+              </a>
+            </div>
+            {% endif %}
+          </dd>
+        </div>
+      </dl>
+    </section>
+  </aside>
+</div>
+{% endblock %}

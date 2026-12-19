@@ -13,6 +13,7 @@ from app.alerts.service import subscribe_watchlist, unsubscribe_by_token
 from app.analytics.coverage import national_coverage_report
 from app.analytics.finance import (
     electoral_history_summary,
+    follow_the_money_chain,
     public_finance_summary,
     region_intelligence_profile,
 )
@@ -24,8 +25,12 @@ from app.database import get_session
 from app.documents.service import source_health_summary
 from app.guardian.checks import run_all_checks
 from app.models import (
+    DECISION_IMPLEMENTATION_STATUSES,
+    DECISION_KINDS,
     DOCUMENT_KINDS,
     DOCUMENT_STATUSES,
+    POLICY_KINDS,
+    POLICY_STATUSES,
     ActivityEvent,
     AdminRegion,
     BudgetAllocation,
@@ -36,11 +41,13 @@ from app.models import (
     GeneratedReport,
     GkgArticle,
     GkgArticleOfficial,
+    GovernmentDecision,
     GovernmentProject,
     Institution,
     OfficeMove,
     Official,
     PartyMembership,
+    PolicyRegulation,
     Position,
     ProcurementAward,
     ProjectMonitoringRun,
@@ -980,3 +987,107 @@ def api_document_detail(slug: str, session: Session = Depends(get_session)):
         "versions": [v.model_dump(mode="json") for v in versions],
         "entity_links": [lnk.model_dump(mode="json") for lnk in links],
     }
+
+
+@router.get("/decisions")
+def api_decisions_list(
+    decision_kind: str = Query(default=""),
+    implementation_status: str = Query(default=""),
+    q: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    stmt = select(GovernmentDecision).where(GovernmentDecision.publication_status == "verified")
+    if decision_kind and decision_kind in DECISION_KINDS:
+        stmt = stmt.where(GovernmentDecision.decision_kind == decision_kind)
+    if implementation_status and implementation_status in DECISION_IMPLEMENTATION_STATUSES:
+        stmt = stmt.where(GovernmentDecision.implementation_status == implementation_status)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            (GovernmentDecision.title.ilike(like)) | (GovernmentDecision.summary.ilike(like))
+        )
+    rows = list(
+        session.exec(
+            stmt.order_by(GovernmentDecision.decision_date.desc(), GovernmentDecision.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+    return {"total": len(rows), "items": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.get("/decisions/{slug}")
+def api_decision_detail(slug: str, session: Session = Depends(get_session)):
+    dec = session.exec(
+        select(GovernmentDecision).where(
+            GovernmentDecision.slug == slug,
+            GovernmentDecision.publication_status == "verified",
+        )
+    ).first()
+    if dec is None:
+        raise HTTPException(status_code=404, detail="Decision not found")
+    return {"decision": dec.model_dump(mode="json")}
+
+
+@router.get("/policies")
+def api_policies_list(
+    policy_kind: str = Query(default=""),
+    status_filter: str = Query(default="", alias="status"),
+    sector: str = Query(default=""),
+    q: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    stmt = select(PolicyRegulation).where(PolicyRegulation.publication_status == "verified")
+    if policy_kind and policy_kind in POLICY_KINDS:
+        stmt = stmt.where(PolicyRegulation.policy_kind == policy_kind)
+    if status_filter and status_filter in POLICY_STATUSES:
+        stmt = stmt.where(PolicyRegulation.status == status_filter)
+    if sector.strip():
+        stmt = stmt.where(PolicyRegulation.sector == sector.strip())
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            (PolicyRegulation.title.ilike(like))
+            | (PolicyRegulation.what_changed.ilike(like))
+            | (PolicyRegulation.summary.ilike(like))
+        )
+    rows = list(
+        session.exec(
+            stmt.order_by(PolicyRegulation.announced_on.desc(), PolicyRegulation.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+    return {"total": len(rows), "items": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.get("/policies/{slug}")
+def api_policy_detail(slug: str, session: Session = Depends(get_session)):
+    pol = session.exec(
+        select(PolicyRegulation).where(
+            PolicyRegulation.slug == slug,
+            PolicyRegulation.publication_status == "verified",
+        )
+    ).first()
+    if pol is None:
+        raise HTTPException(status_code=404, detail="Policy not found")
+    return {"policy": pol.model_dump(mode="json")}
+
+
+@router.get("/finance/follow-the-money")
+def api_follow_the_money(
+    fiscal_year: int | None = Query(default=None),
+    region_slug: str | None = Query(default=None),
+    institution_slug: str | None = Query(default=None),
+    session: Session = Depends(get_session),
+):
+    return follow_the_money_chain(
+        session,
+        fiscal_year=fiscal_year,
+        region_slug=region_slug,
+        institution_slug=institution_slug,
+    )

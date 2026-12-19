@@ -1,0 +1,313 @@
+{% extends "base.html" %}
+{% set active_nav = active_nav|default('policies') %}
+
+{% macro policy_status_badge(status) -%}
+{%- set s = (status or 'proposed') | lower -%}
+{%- if s == 'effective' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>Effective
+</span>
+{%- elif s in ['approved', 'amended'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-sky-600"></span>{{ s | replace('_', ' ') | title }}
+</span>
+{%- elif s in ['proposed', 'consultation'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-amber-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>{{ s | replace('_', ' ') | title }}
+</span>
+{%- elif s in ['suspended', 'repealed', 'withdrawn'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-red-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-red-600"></span>{{ s | replace('_', ' ') | title }}
+</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+  {{ s | replace('_', ' ') | title }}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro fmt_date(val) -%}
+{%- if val is none or val == '' -%}
+—
+{%- elif val.strftime is defined -%}
+{{ val.strftime('%d %b %Y') }}
+{%- else -%}
+{{ val }}
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}Regulatory Change Monitor &amp; Policies{% endblock %}
+
+{% block content %}
+{% set policy_list = policies|default([]) %}
+{% set kinds_list = policy_kinds|default([]) %}
+{% set statuses_list = policy_statuses|default([]) %}
+{% set sel_kind = selected_kind|default('') or '' %}
+{% set sel_status = selected_status|default('') or '' %}
+{% set sel_sector = selected_sector|default('') or '' %}
+{% set sel_q = q|default('') or '' %}
+{% set mon = monitor|default({}) %}
+{% set mon_counts = mon.get('counts', mon.get('totals', mon.get('by_status', {}))) if mon is mapping else {} %}
+{% if not (mon_counts is mapping) %}
+  {% set mon_counts = {} %}
+{% endif %}
+
+{% set ns = namespace(effective=0, proposed=0, amended=0) %}
+{% for row in policy_list %}
+  {% set p = row.policy if (row is mapping and 'policy' in row) else row %}
+  {% set ps = (p.status|default('')) | lower %}
+  {% if ps == 'effective' %}
+    {% set ns.effective = ns.effective + 1 %}
+  {% elif ps in ['proposed', 'consultation'] %}
+    {% set ns.proposed = ns.proposed + 1 %}
+  {% elif ps == 'amended' %}
+    {% set ns.amended = ns.amended + 1 %}
+  {% endif %}
+{% endfor %}
+
+{% set total_count = mon.get('total', mon_counts.get('total', policy_list|length)) if mon is mapping else policy_list|length %}
+{% set effective_count = mon.get('effective', mon_counts.get('effective', ns.effective)) if mon is mapping else ns.effective %}
+{% set proposed_count = mon.get('proposed', mon_counts.get('proposed', ns.proposed)) if mon is mapping else ns.proposed %}
+{% set amended_count = mon.get('amended', mon_counts.get('amended', ns.amended)) if mon is mapping else ns.amended %}
+
+<!-- Regulatory Change Monitor Header -->
+<div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+  <div class="max-w-3xl">
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+      Regulatory Change Monitor
+    </span>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+      Policies, Circulars &amp; Regulatory Orders
+    </h1>
+    <p class="mt-1.5 text-sm text-slate-600 leading-relaxed">
+      Structured tracking of Nigerian regulatory circulars, monetary directives, fiscal rules, tariffs, and national policies—highlighting what changed, effective dates, and affected sectors.
+    </p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2 self-start shrink-0">
+    <a href="/decisions" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+      Executive Decisions &rarr;
+    </a>
+    <a href="/documents" class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 shadow-xs hover:bg-emerald-100 transition-colors">
+      Public Documents &rarr;
+    </a>
+  </div>
+</div>
+
+<!-- 4 KPI Cards -->
+<section class="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Regulatory change KPIs">
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Total Policies</span>
+      <span class="h-2 w-2 rounded-full bg-emerald-600"></span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-slate-900">{{ total_count }}</p>
+    <p class="mt-1 text-xs text-slate-500">Indexed regulations, circulars &amp; rules</p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Effective</span>
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">In Force</span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-emerald-700">{{ effective_count }}</p>
+    <p class="mt-1 text-xs text-slate-500">Currently enforceable regulations</p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Proposed</span>
+      <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">Pending</span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-amber-800">{{ proposed_count }}</p>
+    <p class="mt-1 text-xs text-slate-500">Draft proposals &amp; open consultations</p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Amended</span>
+      <span class="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800">Revised</span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-sky-800">{{ amended_count }}</p>
+    <p class="mt-1 text-xs text-slate-500">Regulations updated or superseded</p>
+  </div>
+</section>
+
+<!-- Filter Bar -->
+<section class="mt-5 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs" aria-label="Filter policies and regulations">
+  <form action="/policies" method="get" class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+    <div class="sm:col-span-4">
+      <label for="pol-filter-q" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Search Policies</label>
+      <input
+        id="pol-filter-q"
+        name="q"
+        type="search"
+        value="{{ sel_q }}"
+        placeholder="Search title, reference code, or what changed..."
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      />
+    </div>
+
+    <div class="sm:col-span-2">
+      <label for="pol-filter-kind" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Kind</label>
+      <select
+        id="pol-filter-kind"
+        name="policy_kind"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Kinds</option>
+        {% for kind in kinds_list %}
+        <option value="{{ kind }}" {{ 'selected' if sel_kind == kind else '' }}>{{ kind | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="sm:col-span-2">
+      <label for="pol-filter-status" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Status</label>
+      <select
+        id="pol-filter-status"
+        name="status"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Statuses</option>
+        {% for st in statuses_list %}
+        <option value="{{ st }}" {{ 'selected' if sel_status == st else '' }}>{{ st | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="sm:col-span-2">
+      <label for="pol-filter-sector" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Sector</label>
+      {% if sectors is defined and sectors %}
+      <select
+        id="pol-filter-sector"
+        name="sector"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Sectors</option>
+        {% for sec in sectors %}
+        <option value="{{ sec }}" {{ 'selected' if sel_sector == sec else '' }}>{{ sec | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+      {% else %}
+      <input
+        id="pol-filter-sector"
+        name="sector"
+        type="text"
+        value="{{ sel_sector }}"
+        placeholder="e.g. banking, energy..."
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      />
+      {% endif %}
+    </div>
+
+    <div class="sm:col-span-2 flex items-center gap-2">
+      <button type="submit" class="flex-1 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Filter
+      </button>
+      <a href="/policies" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 transition-colors">
+        Clear
+      </a>
+    </div>
+  </form>
+</section>
+
+<!-- Structured Regulatory Change Cards -->
+<section class="mt-6" aria-label="Tracked policies and regulations">
+  <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Regulatory Change Briefs</h2>
+      <p class="text-xs text-slate-500">Each brief highlights what changed, effective dates, and affected stakeholders.</p>
+    </div>
+    <span class="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {{ policy_list|length }} record{{ '' if policy_list|length == 1 else 's' }}
+    </span>
+  </div>
+
+  {% if policy_list %}
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    {% for row in policy_list %}
+      {% set pol = row.policy if (row is mapping and 'policy' in row) else row %}
+      {% set reg_name = row.get('regulator_name', '') if row is mapping else '' %}
+      {% set reg_slug = row.get('regulator_slug', none) if row is mapping else none %}
+      <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs hover:border-emerald-300 transition-colors flex flex-col justify-between">
+        <div>
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {% if pol.canonical_uid %}
+              <span class="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                {{ pol.canonical_uid }}
+              </span>
+              {% endif %}
+              {% if pol.reference_code %}
+              <span class="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-800">
+                {{ pol.reference_code }}
+              </span>
+              {% endif %}
+              <span class="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium capitalize text-slate-700">
+                {{ (pol.policy_kind or 'regulatory_order') | replace('_', ' ') }}
+              </span>
+            </div>
+            {{ policy_status_badge(pol.status) }}
+          </div>
+
+          <h3 class="mt-3 text-base font-bold leading-snug text-slate-900">
+            <a href="/policies/{{ pol.slug }}" class="hover:text-emerald-700 transition-colors">
+              {{ pol.title }}
+            </a>
+          </h3>
+
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+            {% if reg_name %}
+              {% if reg_slug %}
+              <a href="/institutions/{{ reg_slug }}" class="font-semibold text-emerald-700 hover:underline">{{ reg_name }}</a>
+              {% else %}
+              <span class="font-semibold text-slate-800">{{ reg_name }}</span>
+              {% endif %}
+            {% endif %}
+            {% if pol.effective_on %}
+            <span class="text-slate-300">&middot;</span>
+            <span class="tabular-nums">Effective: <strong class="font-semibold text-slate-800">{{ fmt_date(pol.effective_on) }}</strong></span>
+            {% endif %}
+            {% if pol.sector %}
+            <span class="text-slate-300">&middot;</span>
+            <span class="capitalize">{{ pol.sector | replace('_', ' ') }}</span>
+            {% endif %}
+          </div>
+
+          {% if pol.what_changed %}
+          <div class="mt-3 rounded-lg border border-emerald-100 bg-emerald-50/40 p-3">
+            <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-800">What Changed</p>
+            <p class="mt-1 text-xs leading-relaxed text-slate-800 line-clamp-3">{{ pol.what_changed }}</p>
+          </div>
+          {% elif pol.summary %}
+          <p class="mt-3 text-xs leading-relaxed text-slate-600 line-clamp-3">{{ pol.summary }}</p>
+          {% endif %}
+
+          {% if pol.who_is_affected %}
+          <div class="mt-2.5 text-xs text-slate-600">
+            <span class="font-semibold text-slate-800">Who Is Affected:</span>
+            <span>{{ pol.who_is_affected }}</span>
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+          <span class="text-slate-500">{{ pol.source_name }}</span>
+          <a href="/policies/{{ pol.slug }}" class="shrink-0 font-semibold text-emerald-700 hover:text-emerald-800">
+            Read change brief &rarr;
+          </a>
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+    <p class="text-sm font-semibold text-slate-800">No policies or regulations match your current filters.</p>
+    <p class="mt-1 text-xs text-slate-500">Try clearing the search query or selecting another policy kind, status, or sector.</p>
+    <a href="/policies" class="mt-4 inline-flex items-center rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+      Reset Filters
+    </a>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

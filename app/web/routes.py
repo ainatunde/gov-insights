@@ -17,7 +17,12 @@ from sqlmodel import Session, select
 
 from app.alerts.service import subscribe_official, subscribe_watchlist, unsubscribe_by_token
 from app.analytics.coverage import national_coverage_report
-from app.analytics.finance import public_finance_summary, region_intelligence_profile
+from app.analytics.finance import (
+    contractor_profile_summary,
+    follow_the_money_chain,
+    public_finance_summary,
+    region_intelligence_profile,
+)
 from app.analytics.intelligence import ask_gov_insights, weekly_governance_changes
 from app.analytics.velocity import trending_officials
 from app.auth.entitlements import (
@@ -41,18 +46,24 @@ from app.curation.public_finance import (
     ingest_projects_csv,
 )
 from app.curation.wikidata_officials import sync_wikidata_batch
+from app.curation.worldbank import ingest_worldbank_nigeria_projects
 from app.database import get_session
 from app.documents.service import (
     ingest_official_rss_documents,
     recheck_due_documents,
     source_health_summary,
 )
+from app.governance.policies import regulatory_change_monitor
 from app.guardian.checks import reconcile_project_guardian_issues, run_all_checks
 from app.media.store import file_for
 from app.models import (
+    DECISION_IMPLEMENTATION_STATUSES,
+    DECISION_KINDS,
     DOCUMENT_KINDS,
     DOCUMENT_STATUSES,
     ORG_TYPES,
+    POLICY_KINDS,
+    POLICY_STATUSES,
     ActivityEvent,
     AdminRegion,
     BudgetAllocation,
@@ -65,6 +76,7 @@ from app.models import (
     GeneratedReport,
     GkgArticle,
     GkgArticleOfficial,
+    GovernmentDecision,
     GovernmentProject,
     Institution,
     OfficeMove,
@@ -72,6 +84,7 @@ from app.models import (
     OfficialRelation,
     OperationalRun,
     PartyMembership,
+    PolicyRegulation,
     Position,
     ProcurementAward,
     ProjectMonitoringRun,
@@ -836,6 +849,33 @@ def institution_detail(request: Request, slug: str, session: Session = Depends(g
             "org_projects": org_projects,
             "org_awards": org_awards,
             "org_financial_totals": org_financial_totals,
+            "contractor_summary": contractor_profile_summary(session, inst.id) if inst.id is not None else None,
+            "decisions_issued": list(
+                session.exec(
+                    select(GovernmentDecision)
+                    .where(
+                        GovernmentDecision.institution_id == inst.id,
+                        GovernmentDecision.publication_status == "verified",
+                    )
+                    .order_by(GovernmentDecision.decision_date.desc(), GovernmentDecision.id.desc())
+                    .limit(20)
+                )
+            )
+            if inst.id is not None
+            else [],
+            "policies_issued": list(
+                session.exec(
+                    select(PolicyRegulation)
+                    .where(
+                        PolicyRegulation.regulator_institution_id == inst.id,
+                        PolicyRegulation.publication_status == "verified",
+                    )
+                    .order_by(PolicyRegulation.announced_on.desc(), PolicyRegulation.id.desc())
+                    .limit(20)
+                )
+            )
+            if inst.id is not None
+            else [],
         },
     )
 
@@ -1413,6 +1453,239 @@ def admin_run_documents(
     except Exception as exc:  # noqa: BLE001
         msg = f"Documents job failed: {exc}"
     return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/jobs/run-worldbank-projects")
+def admin_run_worldbank_projects(
+    rows: int = Form(default=25),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        res = ingest_worldbank_nigeria_projects(session, rows=max(1, min(rows, 100)))
+        bump_generation()
+        msg = (
+            f"World Bank NG projects: fetched {res.get('fetched', 0)}, "
+            f"created {res.get('created', 0)}, updated {res.get('updated', 0)}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = f"World Bank projects sync failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.get("/decisions", response_class=HTMLResponse)
+def web_decisions(
+    request: Request,
+    decision_kind: str = Query(default=""),
+    implementation_status: str = Query(default=""),
+    q: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    selected_kind = decision_kind.strip() if decision_kind.strip() in DECISION_KINDS else ""
+    selected_status = (
+        implementation_status.strip()
+        if implementation_status.strip() in DECISION_IMPLEMENTATION_STATUSES
+        else ""
+    )
+    all_verified = list(
+        session.exec(
+            select(GovernmentDecision).where(GovernmentDecision.publication_status == "verified")
+        )
+    )
+    counts = {
+        "total": len(all_verified),
+        "announced": sum(1 for d in all_verified if d.implementation_status == "announced"),
+        "in_implementation": sum(1 for d in all_verified if d.implementation_status == "in_implementation"),
+        "implemented": sum(1 for d in all_verified if d.implementation_status == "implemented"),
+        "unconfirmed": sum(1 for d in all_verified if d.implementation_status == "status_unconfirmed"),
+    }
+    stmt = select(GovernmentDecision).where(GovernmentDecision.publication_status == "verified")
+    if selected_kind:
+        stmt = stmt.where(GovernmentDecision.decision_kind == selected_kind)
+    if selected_status:
+        stmt = stmt.where(GovernmentDecision.implementation_status == selected_status)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            (GovernmentDecision.title.ilike(like))
+            | (GovernmentDecision.summary.ilike(like))
+            | (GovernmentDecision.announcing_authority.ilike(like))
+        )
+    rows = list(
+        session.exec(
+            stmt.order_by(GovernmentDecision.decision_date.desc(), GovernmentDecision.id.desc()).limit(100)
+        )
+    )
+    inst_map = {i.id: i for i in session.exec(select(Institution))}
+    reg_map = {r.id: r for r in session.exec(select(AdminRegion))}
+    proj_map = {p.id: p.slug for p in session.exec(select(GovernmentProject))}
+    decisions = [
+        {
+            "decision": d,
+            "institution_name": inst_map[d.institution_id].name if d.institution_id in inst_map else "",
+            "region_name": reg_map[d.region_id].name if d.region_id in reg_map else "",
+            "project_slug": proj_map.get(d.project_id) if d.project_id is not None else None,
+        }
+        for d in rows
+    ]
+    return templates.TemplateResponse(
+        request,
+        "decisions.html",
+        {
+            "title": "Government Decisions & Executive Orders",
+            "active_nav": "decisions",
+            "decisions": decisions,
+            "decision_kinds": DECISION_KINDS,
+            "impl_statuses": DECISION_IMPLEMENTATION_STATUSES,
+            "selected_kind": selected_kind,
+            "selected_status": selected_status,
+            "q": q.strip(),
+            "counts": counts,
+        },
+    )
+
+
+@router.get("/decisions/{slug}", response_class=HTMLResponse)
+def web_decision_detail(request: Request, slug: str, session: Session = Depends(get_session)):
+    dec = session.exec(
+        select(GovernmentDecision).where(
+            GovernmentDecision.slug == slug,
+            GovernmentDecision.publication_status == "verified",
+        )
+    ).first()
+    if dec is None:
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {"title": "Decision Not Found", "status_code": 404, "message": "Government decision not found."},
+            status_code=404,
+        )
+    institution = session.get(Institution, dec.institution_id) if dec.institution_id is not None else None
+    region = session.get(AdminRegion, dec.region_id) if dec.region_id is not None else None
+    official = session.get(Official, dec.official_id) if dec.official_id is not None else None
+    if official is not None and (not official.active or official.publication_status != "verified"):
+        official = None
+    document = session.get(PublicDocument, dec.document_id) if dec.document_id is not None else None
+    project = session.get(GovernmentProject, dec.project_id) if dec.project_id is not None else None
+    return templates.TemplateResponse(
+        request,
+        "decision_detail.html",
+        {
+            "title": dec.title,
+            "active_nav": "decisions",
+            "decision": dec,
+            "institution": institution,
+            "region": region,
+            "official": official,
+            "document": document,
+            "project": project,
+        },
+    )
+
+
+@router.get("/policies", response_class=HTMLResponse)
+def web_policies(
+    request: Request,
+    policy_kind: str = Query(default=""),
+    status_filter: str = Query(default="", alias="status"),
+    sector: str = Query(default=""),
+    q: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    selected_kind = policy_kind.strip() if policy_kind.strip() in POLICY_KINDS else ""
+    selected_status = status_filter.strip() if status_filter.strip() in POLICY_STATUSES else ""
+    selected_sector = sector.strip()
+    stmt = select(PolicyRegulation).where(PolicyRegulation.publication_status == "verified")
+    if selected_kind:
+        stmt = stmt.where(PolicyRegulation.policy_kind == selected_kind)
+    if selected_status:
+        stmt = stmt.where(PolicyRegulation.status == selected_status)
+    if selected_sector:
+        stmt = stmt.where(PolicyRegulation.sector == selected_sector)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            (PolicyRegulation.title.ilike(like))
+            | (PolicyRegulation.what_changed.ilike(like))
+            | (PolicyRegulation.summary.ilike(like))
+            | (PolicyRegulation.reference_code.ilike(like))
+        )
+    rows = list(
+        session.exec(
+            stmt.order_by(PolicyRegulation.announced_on.desc(), PolicyRegulation.id.desc()).limit(100)
+        )
+    )
+    inst_map = {i.id: i for i in session.exec(select(Institution))}
+    policies = [
+        {
+            "policy": p,
+            "regulator_name": inst_map[p.regulator_institution_id].name
+            if p.regulator_institution_id in inst_map
+            else "",
+            "regulator_slug": inst_map[p.regulator_institution_id].slug
+            if p.regulator_institution_id in inst_map
+            else None,
+        }
+        for p in rows
+    ]
+    return templates.TemplateResponse(
+        request,
+        "policies.html",
+        {
+            "title": "Regulatory Change Monitor & Policies",
+            "active_nav": "policies",
+            "policies": policies,
+            "policy_kinds": POLICY_KINDS,
+            "policy_statuses": POLICY_STATUSES,
+            "selected_kind": selected_kind,
+            "selected_status": selected_status,
+            "selected_sector": selected_sector,
+            "q": q.strip(),
+            "monitor": regulatory_change_monitor(session),
+        },
+    )
+
+
+@router.get("/policies/{slug}", response_class=HTMLResponse)
+def web_policy_detail(request: Request, slug: str, session: Session = Depends(get_session)):
+    pol = session.exec(
+        select(PolicyRegulation).where(
+            PolicyRegulation.slug == slug,
+            PolicyRegulation.publication_status == "verified",
+        )
+    ).first()
+    if pol is None:
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {"title": "Policy Not Found", "status_code": 404, "message": "Policy or regulation not found."},
+            status_code=404,
+        )
+    regulator = (
+        session.get(Institution, pol.regulator_institution_id)
+        if pol.regulator_institution_id is not None
+        else None
+    )
+    region = session.get(AdminRegion, pol.region_id) if pol.region_id is not None else None
+    document = session.get(PublicDocument, pol.document_id) if pol.document_id is not None else None
+    replaces_policy = (
+        session.get(PolicyRegulation, pol.replaces_policy_id)
+        if pol.replaces_policy_id is not None
+        else None
+    )
+    return templates.TemplateResponse(
+        request,
+        "policy_detail.html",
+        {
+            "title": pol.title,
+            "active_nav": "policies",
+            "policy": pol,
+            "regulator": regulator,
+            "region": region,
+            "document": document,
+            "replaces_policy": replaces_policy,
+        },
+    )
 
 
 def _resolve_doc_entity_links(session: Session, doc_id: int) -> list[dict[str, str | None]]:
@@ -2149,6 +2422,11 @@ def finance_dashboard(
             "years": years,
             "selected_year": parsed_year or "",
             "selected_state": selected_state,
+            "money_chain": follow_the_money_chain(
+                session,
+                fiscal_year=parsed_year,
+                region_slug=selected_state or None,
+            ),
         },
     )
 

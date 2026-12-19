@@ -338,6 +338,210 @@
         {% endif %}
       </div>
     </section>
+
+    {% if contractor_summary is defined and contractor_summary %}
+    <!-- Wave 2 Portfolio Card 1: Awarded Government Contracts (Contractor Summary) -->
+      {% set cs = contractor_summary %}
+      {% set cs_totals = cs.get('totals', {}) if cs is mapping else {} %}
+      {% if not (cs_totals is mapping) %}{% set cs_totals = {} %}{% endif %}
+      {% set cs_total_ngn = cs.get('total_awarded_ngn', cs.get('total_ngn', cs.get('total_contract_value_ngn', cs_totals.get('total_awarded_ngn', cs_totals.get('total_ngn', 0))))) if cs is mapping else (cs.total_awarded_ngn|default(0)) %}
+      {% set cs_binding = cs.get('binding_contracts_count', cs.get('binding_count', cs_totals.get('binding_contracts_count', cs_totals.get('binding_count', 0)))) if cs is mapping else (cs.binding_contracts_count|default(0)) %}
+      {% set cs_non_binding = cs.get('non_binding_mous_count', cs.get('non_binding_count', cs.get('preliminary_mous_count', cs_totals.get('non_binding_mous_count', cs_totals.get('non_binding_count', 0))))) if cs is mapping else (cs.non_binding_mous_count|default(0)) %}
+      {% set cs_awards = cs.get('awards', cs.get('contracts', [])) if cs is mapping else (cs.awards|default([])) %}
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-labelledby="inst-contractor-summary-heading">
+      <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Contractor &amp; Vendor Intelligence</span>
+          <h2 id="inst-contractor-summary-heading" class="text-lg font-bold tracking-tight text-slate-900">Awarded Government Contracts</h2>
+          <p class="mt-0.5 text-xs text-slate-600">Summary of public procurement awards, binding contracts, and non-binding MOUs linked to this entity.</p>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ cs_awards|length }} award{{ '' if cs_awards|length == 1 else 's' }}
+        </span>
+      </div>
+
+      <div class="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+          <p class="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">Total Awarded (NGN)</p>
+          <p class="mt-1 text-xl font-bold tabular-nums text-emerald-900">{{ fmt_ngn(cs_total_ngn) }}</p>
+        </div>
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+          <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-600">Binding Contracts</p>
+          <p class="mt-1 text-xl font-bold tabular-nums text-slate-900">{{ cs_binding }}</p>
+        </div>
+        <div class="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5">
+          <p class="text-[11px] font-semibold uppercase tracking-wider text-amber-800">Non-Binding MOUs</p>
+          <p class="mt-1 text-xl font-bold tabular-nums text-amber-900">{{ cs_non_binding }}</p>
+        </div>
+      </div>
+
+      {% if cs_awards %}
+      <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200">
+        <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+          <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+            <tr>
+              <th class="px-4 py-2.5">Contract Title</th>
+              <th class="px-3 py-2.5">Reference</th>
+              <th class="px-3 py-2.5">Method</th>
+              <th class="px-3 py-2.5 text-right">Amount (NGN)</th>
+              <th class="px-3 py-2.5">Date</th>
+              <th class="px-4 py-2.5 text-right">Source</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 bg-white">
+            {% for aw in cs_awards %}
+              {% set a_title = aw.get('title', 'Contract Award') if aw is mapping else aw.title %}
+              {% set a_ref = aw.get('reference_code', none) if aw is mapping else aw.reference_code %}
+              {% set a_method = aw.get('procurement_method', 'open_competitive') if aw is mapping else aw.procurement_method %}
+              {% set a_amt = aw.get('amount_ngn', 0) if aw is mapping else aw.amount_ngn %}
+              {% set a_date = aw.get('award_date', none) if aw is mapping else aw.award_date %}
+              {% set a_sname = aw.get('source_name', 'Public Record') if aw is mapping else aw.source_name %}
+              {% set a_surl = aw.get('source_url', none) if aw is mapping else aw.source_url %}
+            <tr class="hover:bg-slate-50/70">
+              <td class="px-4 py-2.5 font-semibold text-slate-900">{{ a_title }}</td>
+              <td class="px-3 py-2.5 font-mono text-[11px] text-slate-500">{{ a_ref or '—' }}</td>
+              <td class="px-3 py-2.5 capitalize text-slate-700">{{ (a_method or 'open_competitive') | replace('_', ' ') }}</td>
+              <td class="px-3 py-2.5 text-right font-semibold tabular-nums text-emerald-800">{{ fmt_ngn(a_amt) }}</td>
+              <td class="px-3 py-2.5 tabular-nums text-slate-600">{{ a_date or '—' }}</td>
+              <td class="px-4 py-2.5 text-right">
+                {% if a_surl %}
+                <a href="{{ a_surl }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ a_sname or 'Source' }} &nearr;</a>
+                {% else %}
+                <span class="text-slate-500">{{ a_sname or 'Public Record' }}</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="mt-4 text-xs text-slate-500">No awarded procurement rows recorded under this contractor profile.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if decisions_issued is defined and decisions_issued %}
+    <!-- Wave 2 Portfolio Card 2: Decisions Issued -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-labelledby="inst-decisions-heading">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Executive &amp; Council Output</span>
+          <h2 id="inst-decisions-heading" class="text-lg font-bold tracking-tight text-slate-900">Decisions Issued</h2>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ decisions_issued|length }} decision{{ '' if decisions_issued|length == 1 else 's' }}
+        </span>
+      </div>
+
+      <div class="mt-4 space-y-3">
+        {% for item in decisions_issued %}
+          {% set d = item.decision if (item is mapping and 'decision' in item) else item %}
+          {% set d_slug = d.get('slug', '') if d is mapping else d.slug %}
+          {% set d_title = d.get('title', '') if d is mapping else d.title %}
+          {% set d_uid = d.get('canonical_uid', none) if d is mapping else d.canonical_uid %}
+          {% set d_kind = d.get('decision_kind', 'fec_approval') if d is mapping else d.decision_kind %}
+          {% set d_status = d.get('implementation_status', 'announced') if d is mapping else d.implementation_status %}
+          {% set d_date = d.get('decision_date', none) if d is mapping else d.decision_date %}
+          {% set d_summary = d.get('summary', none) if d is mapping else d.summary %}
+        <article class="rounded-xl border border-slate-200 bg-slate-50/50 p-4 hover:border-emerald-300 hover:bg-white transition-colors">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {% if d_uid %}
+              <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">{{ d_uid }}</span>
+              {% endif %}
+              <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold capitalize text-emerald-800">
+                {{ (d_kind or 'decision') | replace('_', ' ') }}
+              </span>
+            </div>
+            <span class="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold capitalize text-slate-700">
+              {{ (d_status or 'announced') | replace('_', ' ') }}
+            </span>
+          </div>
+          <h3 class="mt-2 text-sm font-bold text-slate-900">
+            {% if d_slug %}
+            <a href="/decisions/{{ d_slug }}" class="hover:text-emerald-700 hover:underline">{{ d_title }}</a>
+            {% else %}
+            {{ d_title }}
+            {% endif %}
+          </h3>
+          {% if d_summary %}
+          <p class="mt-1 text-xs text-slate-600 line-clamp-2">{{ d_summary }}</p>
+          {% endif %}
+          <div class="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+            <span class="tabular-nums">{{ d_date or 'Undated' }}</span>
+            {% if d_slug %}
+            <a href="/decisions/{{ d_slug }}" class="font-semibold text-emerald-700 hover:underline">Decision Brief &rarr;</a>
+            {% endif %}
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    {% if policies_issued is defined and policies_issued %}
+    <!-- Wave 2 Portfolio Card 3: Policies & Regulations Issued -->
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-labelledby="inst-policies-heading">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Regulatory Activity</span>
+          <h2 id="inst-policies-heading" class="text-lg font-bold tracking-tight text-slate-900">Policies &amp; Regulations Issued</h2>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ policies_issued|length }} polic{{ 'y' if policies_issued|length == 1 else 'ies' }}
+        </span>
+      </div>
+
+      <div class="mt-4 space-y-3">
+        {% for item in policies_issued %}
+          {% set p = item.policy if (item is mapping and 'policy' in item) else item %}
+          {% set p_slug = p.get('slug', '') if p is mapping else p.slug %}
+          {% set p_title = p.get('title', '') if p is mapping else p.title %}
+          {% set p_uid = p.get('canonical_uid', none) if p is mapping else p.canonical_uid %}
+          {% set p_ref = p.get('reference_code', none) if p is mapping else p.reference_code %}
+          {% set p_kind = p.get('policy_kind', 'regulatory_order') if p is mapping else p.policy_kind %}
+          {% set p_status = p.get('status', 'proposed') if p is mapping else p.status %}
+          {% set p_eff = p.get('effective_on', none) if p is mapping else p.effective_on %}
+          {% set p_changed = p.get('what_changed', none) if p is mapping else p.what_changed %}
+        <article class="rounded-xl border border-slate-200 bg-slate-50/50 p-4 hover:border-emerald-300 hover:bg-white transition-colors">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {% if p_uid %}
+              <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">{{ p_uid }}</span>
+              {% endif %}
+              {% if p_ref %}
+              <span class="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-800">{{ p_ref }}</span>
+              {% endif %}
+              <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">
+                {{ (p_kind or 'policy') | replace('_', ' ') }}
+              </span>
+            </div>
+            <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-800">
+              {{ (p_status or 'proposed') | replace('_', ' ') }}
+            </span>
+          </div>
+          <h3 class="mt-2 text-sm font-bold text-slate-900">
+            {% if p_slug %}
+            <a href="/policies/{{ p_slug }}" class="hover:text-emerald-700 hover:underline">{{ p_title }}</a>
+            {% else %}
+            {{ p_title }}
+            {% endif %}
+          </h3>
+          {% if p_changed %}
+          <p class="mt-1 text-xs text-slate-600 line-clamp-2">{{ p_changed }}</p>
+          {% endif %}
+          <div class="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+            <span class="tabular-nums">{% if p_eff %}Effective: {{ p_eff }}{% else %}Effective date unstated{% endif %}</span>
+            {% if p_slug %}
+            <a href="/policies/{{ p_slug }}" class="font-semibold text-emerald-700 hover:underline">Change Brief &rarr;</a>
+            {% endif %}
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
   </div>
 
   <!-- Recent Moves -->

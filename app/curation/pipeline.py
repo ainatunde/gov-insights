@@ -21,6 +21,8 @@ from app.curation.google_news import ingest_google_news_beats, ingest_google_new
 from app.curation.rss import ingest_rss_sources
 from app.curation.wikidata_officials import sync_wikidata_batch
 from app.documents.service import ingest_official_rss_documents
+from app.governance.decisions import extract_decisions_from_documents_and_items
+from app.governance.policies import extract_policies_from_documents_and_items
 from app.models import OperationalRun, utcnow
 from app.people.succession import reconcile_seat_statuses
 from app.people.temporal import reconcile as reconcile_temporal
@@ -41,6 +43,7 @@ def run_all_curation(
     include_project_discovery: bool = True,
     include_project_monitoring: bool = False,
     include_documents: bool = True,
+    include_governance: bool = True,
 ) -> dict[str, Any]:
     """Run optional Wikidata sync, RSS, Google News, GDELT, career moves, civic activities, project discovery, reconciliation, alerts, and enrichment."""
     run = OperationalRun(job_name="curation_pipeline", status="running")
@@ -65,6 +68,13 @@ def run_all_curation(
     )
     if include_documents:
         steps.append(("official_documents_rss", lambda: ingest_official_rss_documents(session)))
+    if include_governance:
+        steps.extend(
+            [
+                ("decisions_extract", lambda: extract_decisions_from_documents_and_items(session)),
+                ("policies_extract", lambda: extract_policies_from_documents_and_items(session)),
+            ]
+        )
     if include_activities:
         steps.append(("civic_activities", lambda: extract_civic_activities_from_items(session)))
     if include_project_discovery:

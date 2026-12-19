@@ -14,6 +14,7 @@ from app.models import (
     EducationRecord,
     ElectionResult,
     GkgArticleOfficial,
+    GovernmentDecision,
     GovernmentProject,
     OfficeMove,
     Official,
@@ -139,6 +140,7 @@ def merge_officials(session: Session, source_id: int, target_id: int) -> dict[st
         session, ProcurementAward, source_id, target_id, field_name="approving_official_id"
     )
     election_results_count = _transfer_simple(session, ElectionResult, source_id, target_id)
+    decisions_count = _transfer_simple(session, GovernmentDecision, source_id, target_id)
 
     # Deduplicated unique-constrained tables
     existing_edus = {
@@ -277,6 +279,7 @@ def merge_officials(session: Session, source_id: int, target_id: int) -> dict[st
         "government_projects": projects_count,
         "procurement_awards": awards_count,
         "election_results": election_results_count,
+        "government_decisions": decisions_count,
         "project_attributions": attributions_transferred,
         "project_attributions_deduped": attributions_deduped,
         "relations_rekeyed": relations_rekeyed,

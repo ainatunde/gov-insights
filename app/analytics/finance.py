@@ -9,6 +9,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app.models import (
+    BUDGET_STAGES,
     PROJECT_STATUSES,
     ActivityEvent,
     AdminRegion,
@@ -21,7 +22,11 @@ from app.models import (
     Official,
     Position,
     ProcurementAward,
+    ProjectFinancialItem,
+    ProjectOrganizationRole,
 )
+from app.people.normalize import normalize_name
+from app.projects.registry import aggregate_financials_deduplicated
 
 _FINANCE_LIMITATIONS: list[str] = [
     (
@@ -771,4 +776,498 @@ def region_intelligence_profile(session: Session, region_slug: str) -> dict[str,
         "elections": electoral_history_summary(session, region_slug=region.slug),
         "recent_moves": recent_moves,
         "recent_activities": recent_activities,
+    }
+
+
+def _serialize_award(award: ProcurementAward) -> dict[str, Any]:
+    return {
+        "id": award.id,
+        "reference_code": award.reference_code,
+        "title": award.title,
+        "institution_id": award.institution_id,
+        "contractor_institution_id": award.contractor_institution_id,
+        "budget_allocation_id": award.budget_allocation_id,
+        "project_id": award.project_id,
+        "region_id": award.region_id,
+        "approving_official_id": award.approving_official_id,
+        "contractor_name": award.contractor_name,
+        "contractor_rc_number": award.contractor_rc_number,
+        "currency": award.currency,
+        "fx_rate_to_ngn": award.fx_rate_to_ngn,
+        "amount_ngn": round(float(award.amount_ngn or 0.0), 2),
+        "award_date": _iso_date(award.award_date),
+        "procurement_method": award.procurement_method,
+        "status": award.status,
+        "source_name": award.source_name,
+        "source_url": award.source_url,
+    }
+
+
+def follow_the_money_chain(
+    session: Session,
+    *,
+    fiscal_year: int | None = None,
+    region_slug: str | None = None,
+    institution_slug: str | None = None,
+) -> dict[str, Any]:
+    """Trace BudgetAllocation -> ProcurementAward -> GovernmentProject + ProjectFinancialItem chains."""
+    insts = {i.id: i for i in session.exec(select(Institution)) if i.id is not None}
+    scope_ids = _resolve_scope_ids(session, region_slug)
+
+    target_inst_id: int | None = None
+    inst_missing = False
+    if institution_slug is not None and institution_slug.strip():
+        inst_obj = session.exec(
+            select(Institution).where(Institution.slug == institution_slug.strip())
+        ).first()
+        if inst_obj is None:
+            inst_missing = True
+        else:
+            target_inst_id = inst_obj.id
+
+    budgets = [
+        b
+        for b in session.exec(select(BudgetAllocation))
+        if (fiscal_year is None or b.fiscal_year == fiscal_year)
+        and _matches_region_and_institution(
+            b.region_id, b.institution_id, scope_ids, target_inst_id, inst_missing, insts
+        )
+    ]
+    budgets_by_id = {b.id: b for b in budgets if b.id is not None}
+
+    projects = [
+        p
+        for p in session.exec(select(GovernmentProject))
+        if (
+            fiscal_year is None
+            or p.fiscal_year == fiscal_year
+            or (p.fiscal_year is None and p.announced_on is not None and p.announced_on.year == fiscal_year)
+        )
+        and _matches_region_and_institution(
+            p.region_id, p.institution_id, scope_ids, target_inst_id, inst_missing, insts
+        )
+    ]
+    projects_by_id = {p.id: p for p in projects if p.id is not None}
+    reverse_projects_by_award_id: dict[int, list[GovernmentProject]] = defaultdict(list)
+    for proj in projects:
+        if proj.procurement_award_id is not None:
+            reverse_projects_by_award_id[proj.procurement_award_id].append(proj)
+
+    seen_award_ids: set[int] = set()
+    awards: list[ProcurementAward] = []
+    for award in session.exec(select(ProcurementAward)):
+        if award.id is not None:
+            if award.id in seen_award_ids:
+                continue
+            seen_award_ids.add(award.id)
+        if not _matches_region_and_institution(
+            award.region_id, award.institution_id, scope_ids, target_inst_id, inst_missing, insts
+        ):
+            continue
+        if fiscal_year is not None:
+            if award.award_date is not None:
+                if award.award_date.year != fiscal_year:
+                    continue
+            else:
+                linked_in_year = (
+                    (award.budget_allocation_id is not None and award.budget_allocation_id in budgets_by_id)
+                    or (award.project_id is not None and award.project_id in projects_by_id)
+                    or (award.id is not None and award.id in reverse_projects_by_award_id)
+                )
+                if not linked_in_year:
+                    continue
+        awards.append(award)
+
+    # 1. BudgetAllocation stages
+    budget_stage_totals: dict[str, float] = {stage: 0.0 for stage in BUDGET_STAGES}
+    for b in budgets:
+        stage_key = b.stage if b.stage in budget_stage_totals else "approved"
+        budget_stage_totals[stage_key] = round(
+            budget_stage_totals[stage_key] + float(b.allocated_ngn or 0.0), 2
+        )
+    budget_released_ngn = round(sum(float(b.released_ngn or 0.0) for b in budgets), 2)
+    budget_expended_ngn = round(sum(float(b.expended_ngn or 0.0) for b in budgets), 2)
+
+    # 2. ProcurementAward totals and link counts
+    awards_by_project_id: dict[int, list[ProcurementAward]] = defaultdict(list)
+    awards_by_budget_id: dict[int, list[ProcurementAward]] = defaultdict(list)
+    budgets_by_project_id: dict[int, list[BudgetAllocation]] = defaultdict(list)
+    for b in budgets:
+        if b.project_id is not None:
+            budgets_by_project_id[b.project_id].append(b)
+
+    linked_to_budget_count = 0
+    linked_to_project_count = 0
+    linked_awards_count = 0
+    unlinked_awards_count = 0
+    for award in awards:
+        has_budget = award.budget_allocation_id is not None
+        linked_projects_for_award: list[GovernmentProject] = []
+        if award.project_id is not None and award.project_id in projects_by_id:
+            linked_projects_for_award.append(projects_by_id[award.project_id])
+        if award.id is not None:
+            for rproj in reverse_projects_by_award_id.get(award.id, []):
+                if rproj not in linked_projects_for_award:
+                    linked_projects_for_award.append(rproj)
+
+        has_project = award.project_id is not None or bool(linked_projects_for_award)
+        if has_budget:
+            linked_to_budget_count += 1
+            assert award.budget_allocation_id is not None
+            awards_by_budget_id[award.budget_allocation_id].append(award)
+        if has_project:
+            linked_to_project_count += 1
+            for lproj in linked_projects_for_award:
+                if lproj.id is not None and award not in awards_by_project_id[lproj.id]:
+                    awards_by_project_id[lproj.id].append(award)
+        if has_budget or has_project:
+            linked_awards_count += 1
+        else:
+            unlinked_awards_count += 1
+
+    procurement_total_ngn = round(sum(float(a.amount_ngn or 0.0) for a in awards), 2)
+
+    # 3. GovernmentProject + ProjectFinancialItem deduplicated stage totals
+    fin_agg = aggregate_financials_deduplicated(session, projects)
+    by_stage = fin_agg["by_stage"]
+    financing_secured_ngn = round(float(by_stage.get("financing_secured", 0.0) or 0.0), 2)
+    released_disbursed_ngn = round(float(by_stage.get("released_disbursed", 0.0) or 0.0), 2)
+    confirmed_expenditure_ngn = round(float(by_stage.get("confirmed_expenditure", 0.0) or 0.0), 2)
+
+    # Preload ProjectFinancialItem rows once for per-chain project breakdown
+    project_ids = [p.id for p in projects if p.id is not None]
+    proj_stage_totals: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    proj_present_stages: dict[int, set[str]] = defaultdict(set)
+    if project_ids:
+        for item in session.exec(
+            select(ProjectFinancialItem).where(ProjectFinancialItem.project_id.in_(project_ids))
+        ):
+            proj_present_stages[item.project_id].add(item.stage_kind)
+            if item.is_current and item.amount_ngn_equivalent is not None:
+                proj_stage_totals[item.project_id][item.stage_kind] += float(item.amount_ngn_equivalent)
+
+    def _project_stage_amounts(proj: GovernmentProject) -> tuple[float, float, float]:
+        if not proj.counts_toward_totals or proj.id is None:
+            return 0.0, 0.0, 0.0
+        st_map = proj_stage_totals.get(proj.id, {})
+        present = proj_present_stages.get(proj.id, set())
+        secured = round(float(st_map.get("financing_secured", 0.0)), 2)
+        if "released_disbursed" in present:
+            released = round(float(st_map.get("released_disbursed", 0.0)), 2)
+        elif proj.disbursed_ngn is not None and proj.disbursed_ngn > 0:
+            released = round(float(proj.disbursed_ngn), 2)
+        else:
+            released = 0.0
+        confirmed = round(float(st_map.get("confirmed_expenditure", 0.0)), 2)
+        return secured, released, confirmed
+
+    # 4. Build linked_chains (top 25)
+    chains: list[dict[str, Any]] = []
+    for proj in projects:
+        if proj.id is None:
+            continue
+        proj_awards = awards_by_project_id.get(proj.id, [])
+        seen_b_ids: set[int] = set()
+        proj_budgets: list[BudgetAllocation] = []
+        for b in budgets_by_project_id.get(proj.id, []):
+            if b.id is not None and b.id not in seen_b_ids:
+                seen_b_ids.add(b.id)
+                proj_budgets.append(b)
+        for a in proj_awards:
+            if a.budget_allocation_id is not None and a.budget_allocation_id in budgets_by_id:
+                b = budgets_by_id[a.budget_allocation_id]
+                if b.id is not None and b.id not in seen_b_ids:
+                    seen_b_ids.add(b.id)
+                    proj_budgets.append(b)
+        if not proj_awards and not proj_budgets:
+            continue
+
+        inst = insts.get(proj.institution_id) if proj.institution_id is not None else None
+        p_secured, p_released, p_confirmed = _project_stage_amounts(proj)
+        total_budget_allocated = round(sum(float(b.allocated_ngn or 0.0) for b in proj_budgets), 2)
+        total_awarded = round(sum(float(a.amount_ngn or 0.0) for a in proj_awards), 2)
+        chains.append(
+            {
+                "project_id": proj.id,
+                "project_slug": proj.slug,
+                "project_title": proj.title,
+                "project_status": proj.status,
+                "counts_toward_totals": bool(proj.counts_toward_totals),
+                "institution_slug": inst.slug if inst is not None else None,
+                "institution_name": inst.name if inst is not None else None,
+                "budgets": [
+                    {
+                        "id": b.id,
+                        "budget_code": b.budget_code,
+                        "title": b.title,
+                        "fiscal_year": b.fiscal_year,
+                        "stage": b.stage,
+                        "allocated_ngn": round(float(b.allocated_ngn or 0.0), 2),
+                        "released_ngn": round(float(b.released_ngn), 2) if b.released_ngn is not None else None,
+                        "expended_ngn": round(float(b.expended_ngn), 2) if b.expended_ngn is not None else None,
+                    }
+                    for b in proj_budgets
+                ],
+                "awards": [_serialize_award(a) for a in proj_awards],
+                "total_budget_allocated_ngn": total_budget_allocated,
+                "total_awarded_ngn": total_awarded,
+                "financing_secured_ngn": p_secured,
+                "released_disbursed_ngn": p_released,
+                "confirmed_expenditure_ngn": p_confirmed,
+            }
+        )
+
+    # Also include budget -> award chains that are not tied to any project
+    for b in budgets:
+        if b.id is None or b.project_id is not None:
+            continue
+        b_awards = [
+            a
+            for a in awards_by_budget_id.get(b.id, [])
+            if a.project_id is None and (a.id is None or a.id not in reverse_projects_by_award_id)
+        ]
+        if not b_awards:
+            continue
+        inst = insts.get(b.institution_id) if b.institution_id is not None else None
+        total_budget_allocated = round(float(b.allocated_ngn or 0.0), 2)
+        total_awarded = round(sum(float(a.amount_ngn or 0.0) for a in b_awards), 2)
+        chains.append(
+            {
+                "project_id": None,
+                "project_slug": None,
+                "project_title": None,
+                "project_status": None,
+                "counts_toward_totals": True,
+                "institution_slug": inst.slug if inst is not None else None,
+                "institution_name": inst.name if inst is not None else None,
+                "budgets": [
+                    {
+                        "id": b.id,
+                        "budget_code": b.budget_code,
+                        "title": b.title,
+                        "fiscal_year": b.fiscal_year,
+                        "stage": b.stage,
+                        "allocated_ngn": total_budget_allocated,
+                        "released_ngn": round(float(b.released_ngn), 2) if b.released_ngn is not None else None,
+                        "expended_ngn": round(float(b.expended_ngn), 2) if b.expended_ngn is not None else None,
+                    }
+                ],
+                "awards": [_serialize_award(a) for a in b_awards],
+                "total_budget_allocated_ngn": total_budget_allocated,
+                "total_awarded_ngn": total_awarded,
+                "financing_secured_ngn": 0.0,
+                "released_disbursed_ngn": 0.0,
+                "confirmed_expenditure_ngn": 0.0,
+            }
+        )
+
+    chains.sort(
+        key=lambda item: (
+            -max(
+                item["total_budget_allocated_ngn"],
+                item["total_awarded_ngn"],
+                item["financing_secured_ngn"],
+            ),
+            -item["total_awarded_ngn"],
+            item["project_slug"] or "",
+        )
+    )
+
+    unlinked_budgets = sum(
+        1
+        for b in budgets
+        if b.project_id is None and (b.id is None or not awards_by_budget_id.get(b.id))
+    )
+    projects_without_awards = sum(
+        1
+        for p in projects
+        if p.counts_toward_totals
+        and p.id is not None
+        and not awards_by_project_id.get(p.id)
+        and p.procurement_award_id is None
+    )
+
+    citation_pairs: list[tuple[str | None, str | None]] = [
+        *((b.source_name, b.source_url) for b in budgets),
+        *((a.source_name, a.source_url) for a in awards),
+        *((p.source_name, p.source_url) for p in projects),
+    ]
+
+    stages: dict[str, Any] = {
+        "budgets": {
+            "proposed": budget_stage_totals["proposed"],
+            "approved": budget_stage_totals["approved"],
+            "revised": budget_stage_totals["revised"],
+            "released_ngn": budget_released_ngn,
+            "expended_ngn": budget_expended_ngn,
+            "count": len(budgets),
+        },
+        "procurement": {
+            "total_awarded_ngn": procurement_total_ngn,
+            "count": len(awards),
+            "linked_count": linked_awards_count,
+            "unlinked_count": unlinked_awards_count,
+            "linked_to_budget_count": linked_to_budget_count,
+            "linked_to_project_count": linked_to_project_count,
+        },
+        "projects": {
+            "included_projects": fin_agg["included_projects"],
+            "excluded_projects": fin_agg["excluded_projects"],
+            "financing_secured": financing_secured_ngn,
+            "released_disbursed": released_disbursed_ngn,
+            "confirmed_expenditure": confirmed_expenditure_ngn,
+            "by_stage": by_stage,
+        },
+    }
+
+    return {
+        "stages": stages,
+        "linked_chains": chains[:25],
+        "orphan_counts": {
+            "unlinked_budgets": unlinked_budgets,
+            "unlinked_awards": unlinked_awards_count,
+            "projects_without_awards": projects_without_awards,
+        },
+        "citations": _dedupe_citations(citation_pairs, limit=25),
+        "limitations": list(_FINANCE_LIMITATIONS),
+    }
+
+
+def contractor_profile_summary(session: Session, institution_id: int) -> dict[str, Any]:
+    """Aggregate procurement awards, client MDAs, project roles, and delivery outcomes for a contractor."""
+    inst = session.get(Institution, institution_id)
+    if inst is None:
+        return {
+            "institution_id": institution_id,
+            "institution_name": None,
+            "awards_count": 0,
+            "total_awarded_ngn": 0.0,
+            "awards": [],
+            "client_mdas": [],
+            "binding_contracts_count": 0,
+            "non_binding_mou_count": 0,
+            "delivery_breakdown": {status: 0 for status in PROJECT_STATUSES},
+        }
+
+    insts = {i.id: i for i in session.exec(select(Institution)) if i.id is not None}
+    projects_by_id = {p.id: p for p in session.exec(select(GovernmentProject)) if p.id is not None}
+    projects_by_award_id = {
+        p.procurement_award_id: p
+        for p in projects_by_id.values()
+        if p.procurement_award_id is not None
+    }
+
+    rc_norm = (inst.registration_number or "").strip().casefold() or None
+    inst_norm = (inst.normalized_name or "").strip() or normalize_name(inst.name)
+
+    matched_awards_by_id: dict[int, ProcurementAward] = {}
+    unpersisted_awards: list[ProcurementAward] = []
+    for award in session.exec(select(ProcurementAward)):
+        matched = award.contractor_institution_id == institution_id
+        if not matched and rc_norm is not None:
+            award_rc = (award.contractor_rc_number or "").strip().casefold()
+            if award_rc and award_rc == rc_norm:
+                matched = True
+        if not matched and inst_norm:
+            award_norm = normalize_name(award.contractor_name or "")
+            if award_norm and award_norm == inst_norm:
+                matched = True
+        if not matched:
+            continue
+        if award.id is not None:
+            matched_awards_by_id.setdefault(award.id, award)
+        else:
+            unpersisted_awards.append(award)
+
+    matched_awards = [*matched_awards_by_id.values(), *unpersisted_awards]
+    matched_awards.sort(
+        key=lambda a: (
+            a.award_date or date.min,
+            float(a.amount_ngn or 0.0),
+            a.id or 0,
+        ),
+        reverse=True,
+    )
+
+    awards_list: list[dict[str, Any]] = []
+    client_mda_agg: dict[int, dict[str, Any]] = {}
+    linked_projects_by_id: dict[int, GovernmentProject] = {}
+    total_awarded_ngn = 0.0
+
+    for award in matched_awards:
+        total_awarded_ngn += float(award.amount_ngn or 0.0)
+        client_mda = insts.get(award.institution_id) if award.institution_id is not None else None
+        if client_mda is not None and client_mda.id is not None:
+            bucket = client_mda_agg.get(client_mda.id)
+            if bucket is None:
+                bucket = {
+                    "institution_id": client_mda.id,
+                    "slug": client_mda.slug,
+                    "name": client_mda.name,
+                    "awards_count": 0,
+                    "total_ngn": 0.0,
+                }
+                client_mda_agg[client_mda.id] = bucket
+            bucket["awards_count"] += 1
+            bucket["total_ngn"] += float(award.amount_ngn or 0.0)
+
+        proj = projects_by_id.get(award.project_id) if award.project_id is not None else None
+        if proj is None and award.id is not None:
+            proj = projects_by_award_id.get(award.id)
+        if proj is not None and proj.id is not None:
+            linked_projects_by_id[proj.id] = proj
+
+        awards_list.append(
+            {
+                "award": _serialize_award(award),
+                "client_mda_name": client_mda.name if client_mda is not None else None,
+                "project_slug": proj.slug if proj is not None else None,
+                "project_title": proj.title if proj is not None else None,
+            }
+        )
+
+    client_mdas = sorted(
+        (
+            {
+                **item,
+                "total_ngn": round(item["total_ngn"], 2),
+            }
+            for item in client_mda_agg.values()
+        ),
+        key=lambda item: (-item["total_ngn"], item["name"].lower()),
+    )
+
+    org_roles = list(
+        session.exec(
+            select(ProjectOrganizationRole).where(
+                ProjectOrganizationRole.institution_id == institution_id
+            )
+        )
+    )
+    binding_contracts_count = sum(
+        1 for role in org_roles if role.is_binding_contract and role.role != "mou_partner"
+    )
+    non_binding_mou_count = sum(
+        1 for role in org_roles if (not role.is_binding_contract) or role.role == "mou_partner"
+    )
+    for role in org_roles:
+        proj = projects_by_id.get(role.project_id)
+        if proj is not None and proj.id is not None:
+            linked_projects_by_id[proj.id] = proj
+
+    delivery_breakdown: dict[str, int] = {status: 0 for status in PROJECT_STATUSES}
+    for proj in linked_projects_by_id.values():
+        if proj.status in delivery_breakdown:
+            delivery_breakdown[proj.status] += 1
+
+    return {
+        "institution_id": institution_id,
+        "institution_name": inst.name,
+        "awards_count": len(matched_awards),
+        "total_awarded_ngn": round(total_awarded_ngn, 2),
+        "awards": awards_list,
+        "client_mdas": client_mdas,
+        "binding_contracts_count": binding_contracts_count,
+        "non_binding_mou_count": non_binding_mou_count,
+        "delivery_breakdown": delivery_breakdown,
     }

@@ -16,6 +16,7 @@ Checks:
 13. `projects_financial_double_count_guard`: guards against double-counted subprojects/superseded/converted projects and unverified MOU expenditure.
 14. `projects_monitoring_and_mou_expiry`: tracks expired MOUs, overdue monitoring schedules, and prolonged info gaps (silence != failure).
 15. `document_and_source_health`: tracks official/multilateral source consecutive failures, broken PublicDocuments, and SHA-256 fingerprint coverage.
+16. `decisions_policies_and_money_integrity`: verifies canonical UIDs & citations on decisions/policies, valid implementation statuses, and linked procurement currency/FX sanity.
 """
 from __future__ import annotations
 
@@ -27,16 +28,20 @@ from typing import Any
 from sqlmodel import Session, func, select
 
 from app.models import (
+    DECISION_IMPLEMENTATION_STATUSES,
+    POLICY_STATUSES,
     PROJECT_STATUSES,
     AdminRegion,
     BudgetAllocation,
     ElectionResult,
     EnrichmentTask,
     GeneratedReport,
+    GovernmentDecision,
     GovernmentProject,
     OfficeSeat,
     Official,
     OfficialRelation,
+    PolicyRegulation,
     Position,
     ProcurementAward,
     ProjectFinancialItem,
@@ -544,6 +549,44 @@ def run_all_checks(session: Session) -> dict[str, Any]:
             "detail": (
                 f"{len(all_docs)} document(s), {broken_docs} broken, {missing_sha_docs} missing SHA-256; "
                 f"{len(all_sources)} source(s) ({degraded_sources} degraded, {failing_sources} failing >=3x)"
+            ),
+        }
+    )
+
+    # 16. Decisions, policies & Follow-the-Money integrity
+    all_decisions = list(session.exec(select(GovernmentDecision)))
+    all_policies = list(session.exec(select(PolicyRegulation)))
+    valid_dec_statuses = frozenset(DECISION_IMPLEMENTATION_STATUSES)
+    valid_pol_statuses = frozenset(POLICY_STATUSES)
+    dec_issues = sum(
+        1
+        for d in all_decisions
+        if not (d.canonical_uid or "").strip()
+        or not (d.source_name or "").strip()
+        or d.implementation_status not in valid_dec_statuses
+    )
+    pol_issues = sum(
+        1
+        for p in all_policies
+        if not (p.canonical_uid or "").strip()
+        or not (p.source_name or "").strip()
+        or p.status not in valid_pol_statuses
+    )
+    all_awards = list(session.exec(select(ProcurementAward)))
+    award_fx_issues = sum(
+        1
+        for a in all_awards
+        if (a.currency or "NGN").upper() != "NGN" and (a.fx_rate_to_ngn is None or a.fx_rate_to_ngn <= 0)
+    )
+    w2_total_issues = dec_issues + pol_issues + award_fx_issues
+    checks.append(
+        {
+            "id": "decisions_policies_and_money_integrity",
+            "status": "warn" if w2_total_issues > 0 else "pass",
+            "detail": (
+                f"{len(all_decisions)} decision(s) ({dec_issues} issue(s)), "
+                f"{len(all_policies)} policy/policies ({pol_issues} issue(s)), "
+                f"{award_fx_issues} non-NGN award(s) missing valid FX rate"
             ),
         }
     )

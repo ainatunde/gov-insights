@@ -12,6 +12,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app.models import (
+    BUDGET_STAGES,
     ELECTION_KINDS,
     INSTITUTION_KINDS,
     PROJECT_STATUSES,
@@ -31,6 +32,7 @@ from app.people.normalize import fold_ascii, normalize_name, slugify
 log = logging.getLogger("curation.public_finance")
 
 _VALID_INST_KINDS = frozenset(INSTITUTION_KINDS)
+_VALID_BUDGET_STAGES = frozenset(BUDGET_STAGES)
 _VALID_PROJECT_STATUSES = frozenset(PROJECT_STATUSES)
 _VALID_ELECTION_KINDS = frozenset(ELECTION_KINDS)
 
@@ -284,6 +286,96 @@ def _resolve_institution(
     return inst
 
 
+def _resolve_contractor_institution(
+    session: Session,
+    contractor_name: str,
+    contractor_rc_number: str | None,
+) -> Institution | None:
+    """Resolve or create a company Institution by RC registration number or normalized name."""
+    clean_name = (contractor_name or "").strip()
+    if not clean_name:
+        return None
+
+    clean_rc = (contractor_rc_number or "").strip() or None
+    base_slug = slugify(clean_name)
+    norm = normalize_name(clean_name) or base_slug
+
+    inst: Institution | None = None
+    if clean_rc is not None:
+        inst = session.exec(
+            select(Institution).where(Institution.registration_number == clean_rc)
+        ).first()
+    if inst is None:
+        inst = session.exec(
+            select(Institution).where(Institution.normalized_name == norm)
+        ).first()
+
+    if inst is not None:
+        if clean_rc is not None and not inst.registration_number:
+            inst.registration_number = clean_rc
+            session.add(inst)
+            session.flush()
+        return inst
+
+    slug = base_slug
+    idx = 2
+    while session.exec(select(Institution.id).where(Institution.slug == slug)).first() is not None:
+        slug = f"{base_slug}-{idx}"
+        idx += 1
+
+    inst = Institution(
+        slug=slug,
+        name=clean_name,
+        normalized_name=norm,
+        kind="company",
+        registration_number=clean_rc,
+        country_code="NG",
+        active=True,
+    )
+    session.add(inst)
+    session.flush()
+    return inst
+
+
+def _resolve_project_by_slug(session: Session, raw_slug: str) -> GovernmentProject | None:
+    clean_slug = (raw_slug or "").strip()
+    if not clean_slug:
+        return None
+    project = session.exec(
+        select(GovernmentProject).where(GovernmentProject.slug == clean_slug)
+    ).first()
+    if project is None:
+        folded = slugify(clean_slug)
+        if folded and folded != clean_slug:
+            project = session.exec(
+                select(GovernmentProject).where(GovernmentProject.slug == folded)
+            ).first()
+    return project
+
+
+def _resolve_budget_by_code(
+    session: Session,
+    budget_code: str,
+    *,
+    fiscal_year: int | None = None,
+) -> BudgetAllocation | None:
+    clean_code = (budget_code or "").strip()
+    if not clean_code:
+        return None
+    candidates = list(
+        session.exec(select(BudgetAllocation).where(BudgetAllocation.budget_code == clean_code))
+    )
+    if not candidates:
+        return None
+    if fiscal_year is not None:
+        year_matches = [b for b in candidates if b.fiscal_year == fiscal_year]
+        if year_matches:
+            candidates = year_matches
+    stage_priority = {"revised": 0, "approved": 1, "proposed": 2}
+    candidates.sort(key=lambda b: (stage_priority.get(b.stage, 9), -(b.fiscal_year or 0), b.id or 0))
+    return candidates[0]
+
+
 def _region_lga_and_state_ids(
     session: Session,
     region: AdminRegion | None,
@@ -419,10 +511,24 @@ def ingest_budgets_csv(
             stats["skipped"] += 1
             continue
 
+        raw_stage = re.sub(r"[\s\-]+", "_", (row.get("stage") or "").strip().lower())
+        if not raw_stage:
+            stage = "approved"
+        elif raw_stage in _VALID_BUDGET_STAGES:
+            stage = raw_stage
+        else:
+            errors.append(
+                f"Row {row_num}: invalid budget 'stage' {row.get('stage')!r}; expected one of {BUDGET_STAGES}."
+            )
+            stats["skipped"] += 1
+            continue
+
         region = _resolve_region(session, row.get("state", ""), row.get("lga", ""))
         institution = _resolve_institution(session, row.get("institution", ""))
+        project = _resolve_project_by_slug(session, row.get("project_slug", ""))
         institution_id = institution.id if institution is not None else None
         region_id = region.id if region is not None else None
+        project_id = project.id if project is not None else None
 
         sector = row.get("sector") or "general"
         budget_code = row.get("budget_code") or None
@@ -434,6 +540,7 @@ def ingest_budgets_csv(
 
         stmt = select(BudgetAllocation).where(
             BudgetAllocation.fiscal_year == fiscal_year,
+            BudgetAllocation.stage == stage,
             _eq_nullable(BudgetAllocation.institution_id, institution_id),
             _eq_nullable(BudgetAllocation.region_id, region_id),
         )
@@ -445,8 +552,11 @@ def ingest_budgets_csv(
         existing = session.exec(stmt).first()
         if existing is not None:
             existing.title = title
+            existing.stage = stage
             existing.sector = sector
             existing.budget_code = budget_code
+            if "project_slug" in row:
+                existing.project_id = project_id
             existing.allocated_ngn = allocated_ngn
             existing.released_ngn = released_ngn
             existing.expended_ngn = expended_ngn
@@ -457,8 +567,10 @@ def ingest_budgets_csv(
         else:
             record = BudgetAllocation(
                 fiscal_year=fiscal_year,
+                stage=stage,
                 institution_id=institution_id,
                 region_id=region_id,
+                project_id=project_id,
                 sector=sector,
                 budget_code=budget_code,
                 title=title,
@@ -506,7 +618,18 @@ def ingest_procurement_csv(
 
         reference_code = row.get("reference_code") or None
         contractor_rc_number = row.get("contractor_rc_number") or None
+        raw_currency = (row.get("currency") or "").strip().upper()
+        currency = raw_currency[:8] if raw_currency else "NGN"
+        fx_parsed = _parse_float(row.get("fx_rate_to_ngn"))
+        fx_rate_to_ngn = fx_parsed if (fx_parsed is not None and fx_parsed > 0) else None
         amount_val = _parse_ngn(row.get("amount_ngn"))
+        if amount_val is None:
+            orig_val = _parse_ngn(row.get("amount") or row.get("amount_original"))
+            if orig_val is not None:
+                if currency != "NGN" and fx_rate_to_ngn is not None:
+                    amount_val = round(orig_val * fx_rate_to_ngn, 2)
+                elif currency == "NGN":
+                    amount_val = orig_val
         amount_ngn = amount_val if amount_val is not None else 0.0
         award_date = _parse_date(row.get("award_date"))
         procurement_method = row.get("procurement_method") or "open_competitive"
@@ -515,6 +638,17 @@ def ingest_procurement_csv(
 
         region = _resolve_region(session, row.get("state", ""), row.get("lga", ""))
         institution = _resolve_institution(session, row.get("institution", ""))
+        contractor_inst = _resolve_contractor_institution(
+            session,
+            contractor_name,
+            contractor_rc_number,
+        )
+        project = _resolve_project_by_slug(session, row.get("project_slug", ""))
+        budget_alloc = _resolve_budget_by_code(
+            session,
+            row.get("budget_code", ""),
+            fiscal_year=award_date.year if award_date is not None else None,
+        )
         approving_official = _match_verified_official(
             session,
             row.get("approving_official", ""),
@@ -522,6 +656,9 @@ def ingest_procurement_csv(
         )
 
         institution_id = institution.id if institution is not None else None
+        contractor_institution_id = contractor_inst.id if contractor_inst is not None else None
+        project_id = project.id if project is not None else None
+        budget_allocation_id = budget_alloc.id if budget_alloc is not None else None
         region_id = region.id if region is not None else None
         approving_official_id = approving_official.id if approving_official is not None else None
 
@@ -543,9 +680,16 @@ def ingest_procurement_csv(
         if existing is not None:
             existing.title = title
             existing.institution_id = institution_id
+            existing.contractor_institution_id = contractor_institution_id
+            if "project_slug" in row:
+                existing.project_id = project_id
+            if "budget_code" in row:
+                existing.budget_allocation_id = budget_allocation_id
             existing.region_id = region_id
             existing.approving_official_id = approving_official_id
             existing.contractor_rc_number = contractor_rc_number
+            existing.currency = currency
+            existing.fx_rate_to_ngn = fx_rate_to_ngn
             existing.amount_ngn = amount_ngn
             existing.procurement_method = procurement_method
             existing.status = status
@@ -558,10 +702,15 @@ def ingest_procurement_csv(
                 reference_code=reference_code,
                 title=title,
                 institution_id=institution_id,
+                contractor_institution_id=contractor_institution_id,
+                budget_allocation_id=budget_allocation_id,
+                project_id=project_id,
                 region_id=region_id,
                 approving_official_id=approving_official_id,
                 contractor_name=contractor_name,
                 contractor_rc_number=contractor_rc_number,
+                currency=currency,
+                fx_rate_to_ngn=fx_rate_to_ngn,
                 amount_ngn=amount_ngn,
                 award_date=award_date,
                 procurement_method=procurement_method,

@@ -132,6 +132,48 @@ DOCUMENT_KINDS = (
 )
 DOCUMENT_STATUSES = ("active", "amended", "superseded", "archived", "broken")
 SOURCE_TRUST_TIERS = ("primary_official", "multilateral", "civic_open_data", "media")
+DECISION_KINDS = (
+    "fec_approval",
+    "sec_approval",
+    "nec_resolution",
+    "presidential_directive",
+    "executive_order",
+    "legislative_resolution",
+    "circular",
+    "regulatory_ruling",
+)
+DECISION_IMPLEMENTATION_STATUSES = (
+    "announced",
+    "directive_issued",
+    "in_implementation",
+    "implemented",
+    "amended",
+    "suspended",
+    "reversed",
+    "status_unconfirmed",
+)
+POLICY_KINDS = (
+    "monetary_circular",
+    "regulatory_order",
+    "national_policy",
+    "tax_fiscal",
+    "tariff_pricing",
+    "licensing_rule",
+    "guideline",
+    "consultation",
+    "executive_policy",
+)
+POLICY_STATUSES = (
+    "proposed",
+    "consultation",
+    "approved",
+    "effective",
+    "amended",
+    "suspended",
+    "repealed",
+    "withdrawn",
+)
+BUDGET_STAGES = ("proposed", "approved", "revised")
 ENRICHMENT_TASK_STATUSES = (
     "pending",
     "in_progress",
@@ -779,8 +821,11 @@ class BudgetAllocation(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     fiscal_year: int = Field(index=True)
+    stage: str = Field(default="approved", index=True)
     institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
     region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    project_id: int | None = Field(default=None, foreign_key="governmentproject.id", index=True)
+    document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
     sector: str = Field(default="general", index=True)
     budget_code: str | None = Field(default=None, index=True)
     title: str = Field(index=True)
@@ -799,10 +844,16 @@ class ProcurementAward(SQLModel, table=True):
     reference_code: str | None = Field(default=None, index=True)
     title: str = Field(index=True)
     institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    contractor_institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    budget_allocation_id: int | None = Field(default=None, foreign_key="budgetallocation.id", index=True)
+    project_id: int | None = Field(default=None, foreign_key="governmentproject.id", index=True)
+    document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
     region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
     approving_official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
     contractor_name: str = Field(index=True)
     contractor_rc_number: str | None = Field(default=None, index=True)
+    currency: str = Field(default="NGN", max_length=8)
+    fx_rate_to_ngn: float | None = None
     amount_ngn: float = Field(default=0.0)
     award_date: date | None = Field(default=None, index=True)
     procurement_method: str = Field(default="open_competitive", index=True)
@@ -810,6 +861,69 @@ class ProcurementAward(SQLModel, table=True):
     source_name: str
     source_url: str | None = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class GovernmentDecision(SQLModel, table=True):
+    """Permanent registry of FEC/SEC/NEC approvals, presidential directives, and executive orders."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    canonical_uid: str | None = Field(default=None, index=True, unique=True)
+    slug: str = Field(index=True, unique=True)
+    title: str = Field(index=True)
+    decision_kind: str = Field(default="fec_approval", index=True)
+    announcing_authority: str = Field(default="Federal Executive Council")
+    institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
+    project_id: int | None = Field(default=None, foreign_key="governmentproject.id", index=True)
+    sector: str = Field(default="governance", index=True)
+    decision_date: date | None = Field(default=None, index=True)
+    effective_on: date | None = Field(default=None, index=True)
+    implementation_status: str = Field(default="announced", index=True)
+    implementation_requirements: str | None = None
+    summary: str | None = None
+    administration_label: str | None = Field(default=None, index=True)
+    verification_status: str = Field(default="official_claim", index=True)
+    publication_status: str = Field(default="verified", index=True)
+    source_name: str
+    source_url: str | None = None
+    last_verified_at: datetime | None = Field(default=None, index=True)
+    next_followup_at: datetime | None = Field(default=None, index=True)
+    created_at: datetime = Field(default=utcnow, index=True)
+    updated_at: datetime = Field(default=utcnow, index=True)
+
+
+class PolicyRegulation(SQLModel, table=True):
+    """Permanent registry of government policies, regulatory circulars, orders, and rules."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    canonical_uid: str | None = Field(default=None, index=True, unique=True)
+    slug: str = Field(index=True, unique=True)
+    title: str = Field(index=True)
+    policy_kind: str = Field(default="regulatory_order", index=True)
+    regulator_institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
+    replaces_policy_id: int | None = Field(default=None, foreign_key="policyregulation.id", index=True)
+    sector: str = Field(default="general", index=True)
+    reference_code: str | None = Field(default=None, index=True)
+    status: str = Field(default="proposed", index=True)
+    announced_on: date | None = Field(default=None, index=True)
+    effective_on: date | None = Field(default=None, index=True)
+    what_changed: str | None = None
+    why_it_matters: str | None = None
+    who_is_affected: str | None = None
+    outstanding_requirements: str | None = None
+    summary: str | None = None
+    verification_status: str = Field(default="official_claim", index=True)
+    publication_status: str = Field(default="verified", index=True)
+    source_name: str
+    source_url: str | None = None
+    last_verified_at: datetime | None = Field(default=None, index=True)
+    next_followup_at: datetime | None = Field(default=None, index=True)
+    created_at: datetime = Field(default=utcnow, index=True)
+    updated_at: datetime = Field(default=utcnow, index=True)
 
 
 class GovernmentProject(SQLModel, table=True):

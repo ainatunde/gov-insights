@@ -15,11 +15,13 @@ from app.models import (
     AdminRegion,
     BudgetAllocation,
     ElectionResult,
+    GovernmentDecision,
     GovernmentProject,
     Institution,
     OfficeMove,
     OfficeSeat,
     Official,
+    PolicyRegulation,
     Position,
     ProcurementAward,
     ProjectOfficialAttribution,
@@ -581,16 +583,130 @@ def weekly_governance_changes(
         )
         citation_pairs.append((pev.source_name, pev.source_url))
 
+    # 6. Recent verified government decisions & policy/regulatory circulars
+    verified_decisions = list(
+        session.exec(
+            select(GovernmentDecision).where(GovernmentDecision.publication_status == "verified")
+        )
+    )
+    filtered_decisions: list[tuple[date, datetime, GovernmentDecision]] = []
+    decisions_followup_due_count = 0
+    for dec in verified_decisions:
+        followup_dt = _aware_utc(dec.next_followup_at)
+        if followup_dt is not None and followup_dt <= ref_now:
+            decisions_followup_due_count += 1
+        dec_created = _aware_utc(dec.created_at)
+        dec_updated = _aware_utc(dec.updated_at)
+        in_window = (
+            (dec_created is not None and dec_created >= cutoff)
+            or (dec_updated is not None and dec_updated >= cutoff)
+            or (dec.decision_date is not None and dec.decision_date >= cutoff_date)
+        )
+        if not in_window:
+            continue
+        sort_d = dec.decision_date or (dec_created.date() if dec_created else cutoff_date)
+        filtered_decisions.append((sort_d, dec_updated or dec_created or cutoff, dec))
+
+    filtered_decisions.sort(key=lambda item: (item[0], item[1], item[2].id or 0), reverse=True)
+    recent_decisions: list[dict[str, Any]] = []
+    for _, _, dec in filtered_decisions[:15]:
+        inst = insts.get(dec.institution_id) if dec.institution_id is not None else None
+        recent_decisions.append(
+            {
+                "id": dec.id,
+                "canonical_uid": dec.canonical_uid,
+                "slug": dec.slug,
+                "title": dec.title,
+                "decision_kind": dec.decision_kind,
+                "announcing_authority": dec.announcing_authority,
+                "institution_name": inst.name if inst else None,
+                "sector": dec.sector,
+                "decision_date": _iso_date(dec.decision_date),
+                "effective_on": _iso_date(dec.effective_on),
+                "implementation_status": dec.implementation_status,
+                "summary": dec.summary,
+                "verification_status": dec.verification_status,
+                "source_name": dec.source_name,
+                "source_url": dec.source_url,
+                "url": f"/decisions/{dec.slug}",
+            }
+        )
+        citation_pairs.append((dec.source_name, dec.source_url))
+
+    verified_policies = list(
+        session.exec(
+            select(PolicyRegulation).where(PolicyRegulation.publication_status == "verified")
+        )
+    )
+    filtered_policies: list[tuple[date, datetime, PolicyRegulation]] = []
+    policies_followup_due_count = 0
+    for pol in verified_policies:
+        followup_dt = _aware_utc(pol.next_followup_at)
+        if followup_dt is not None and followup_dt <= ref_now:
+            policies_followup_due_count += 1
+        pol_created = _aware_utc(pol.created_at)
+        pol_updated = _aware_utc(pol.updated_at)
+        in_window = (
+            (pol_created is not None and pol_created >= cutoff)
+            or (pol_updated is not None and pol_updated >= cutoff)
+            or (pol.announced_on is not None and pol.announced_on >= cutoff_date)
+            or (pol.effective_on is not None and pol.effective_on >= cutoff_date)
+        )
+        if not in_window:
+            continue
+        sort_d = pol.announced_on or pol.effective_on or (pol_created.date() if pol_created else cutoff_date)
+        filtered_policies.append((sort_d, pol_updated or pol_created or cutoff, pol))
+
+    filtered_policies.sort(key=lambda item: (item[0], item[1], item[2].id or 0), reverse=True)
+    recent_policies: list[dict[str, Any]] = []
+    for _, _, pol in filtered_policies[:15]:
+        reg = insts.get(pol.regulator_institution_id) if pol.regulator_institution_id is not None else None
+        recent_policies.append(
+            {
+                "id": pol.id,
+                "canonical_uid": pol.canonical_uid,
+                "slug": pol.slug,
+                "title": pol.title,
+                "policy_kind": pol.policy_kind,
+                "reference_code": pol.reference_code,
+                "regulator_name": reg.name if reg else None,
+                "sector": pol.sector,
+                "status": pol.status,
+                "announced_on": _iso_date(pol.announced_on),
+                "effective_on": _iso_date(pol.effective_on),
+                "what_changed": pol.what_changed,
+                "who_is_affected": pol.who_is_affected,
+                "summary": pol.summary,
+                "verification_status": pol.verification_status,
+                "source_name": pol.source_name,
+                "source_url": pol.source_url,
+                "url": f"/policies/{pol.slug}",
+            }
+        )
+        citation_pairs.append((pol.source_name, pol.source_url))
+
     return {
         "window_days": window_days,
         "as_of": ref_now.isoformat(),
         "cutoff": cutoff.isoformat(),
+        "summary": {
+            "appointments_and_moves_count": len(recent_appointments_and_moves),
+            "civic_activities_count": len(recent_civic_activities),
+            "newly_verified_seats_count": len(newly_verified_seats),
+            "project_events_count": len(recent_project_events),
+            "recent_decisions_count": len(recent_decisions),
+            "recent_policies_count": len(recent_policies),
+        },
         "what_changed": {
             "recent_appointments_and_moves": recent_appointments_and_moves,
             "recent_civic_activities": recent_civic_activities,
             "newly_verified_seats": newly_verified_seats,
             "recent_project_events": recent_project_events,
+            "recent_decisions": recent_decisions,
+            "recent_policies": recent_policies,
         },
+        "recent_decisions": recent_decisions,
+        "recent_policies": recent_policies,
         "requires_attention": {
             "pending_moves_count": len(pending_moves_rows),
             "pending_moves": pending_moves,
@@ -600,6 +716,10 @@ def weekly_governance_changes(
             "overdue_projects_count": overdue_projects_count,
             "mous_expiring_90d_count": mous_expiring_90d_count,
             "conflicting_project_events_count": conflicting_project_events_count,
+            "decisions_followup_due_count": decisions_followup_due_count,
+            "policies_followup_due_count": policies_followup_due_count,
+            "recent_decisions_count": len(recent_decisions),
+            "recent_policies_count": len(recent_policies),
         },
         "limitations": list(_WEEKLY_LIMITATIONS),
         "citations": _dedupe_citations(citation_pairs),
@@ -874,6 +994,9 @@ def _general_lookup_facts(
     limit: int,
     *,
     projects: list[GovernmentProject] | None = None,
+    decisions: list[GovernmentDecision] | None = None,
+    policies: list[PolicyRegulation] | None = None,
+    session: Session | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str | None, str | None]]]:
     tokens = _tokenize(q)
     if not tokens:
@@ -1025,6 +1148,131 @@ def _general_lookup_facts(
                     "badge": f"project · {(proj.status or 'unknown').replace('_', ' ')}",
                 },
                 (proj.source_name, proj.source_url),
+            )
+        )
+
+    decision_rows = (
+        decisions
+        if decisions is not None
+        else (
+            list(
+                session.exec(
+                    select(GovernmentDecision).where(
+                        GovernmentDecision.publication_status == "verified"
+                    )
+                )
+            )
+            if session is not None
+            else []
+        )
+    )
+    for dec in decision_rows:
+        if dec.publication_status != "verified":
+            continue
+        inst = insts.get(dec.institution_id) if dec.institution_id is not None else None
+        haystack = " ".join(
+            [
+                dec.title,
+                dec.canonical_uid or "",
+                dec.decision_kind or "",
+                dec.announcing_authority or "",
+                dec.sector or "",
+                dec.summary or "",
+                dec.implementation_requirements or "",
+                dec.administration_label or "",
+                inst.name if inst else "",
+            ]
+        ).lower()
+        score = sum(2 if tok in dec.title.lower() else 1 for tok in tokens if tok in haystack)
+        if ql and ql in dec.title.lower():
+            score += 4
+        if score <= 0:
+            continue
+        detail = (
+            f"{(dec.decision_kind or 'decision').replace('_', ' ').title()} · "
+            f"{dec.announcing_authority} · "
+            f"Status: {(dec.implementation_status or 'announced').replace('_', ' ')}"
+            + (f" · Date: {dec.decision_date.isoformat()}" if dec.decision_date else "")
+            + (f" · {dec.summary}" if dec.summary else "")
+        )
+        scored.append(
+            (
+                score,
+                {
+                    "title": dec.title,
+                    "detail": detail[:320],
+                    "url": f"/decisions/{dec.slug}",
+                    "source_name": dec.source_name,
+                    "source_url": dec.source_url,
+                    "badge": f"decision · {(dec.implementation_status or 'announced').replace('_', ' ')}",
+                },
+                (dec.source_name, dec.source_url),
+            )
+        )
+
+    policy_rows = (
+        policies
+        if policies is not None
+        else (
+            list(
+                session.exec(
+                    select(PolicyRegulation).where(
+                        PolicyRegulation.publication_status == "verified"
+                    )
+                )
+            )
+            if session is not None
+            else []
+        )
+    )
+    for pol in policy_rows:
+        if pol.publication_status != "verified":
+            continue
+        reg = insts.get(pol.regulator_institution_id) if pol.regulator_institution_id is not None else None
+        haystack = " ".join(
+            [
+                pol.title,
+                pol.canonical_uid or "",
+                pol.policy_kind or "",
+                pol.reference_code or "",
+                pol.sector or "",
+                pol.what_changed or "",
+                pol.why_it_matters or "",
+                pol.who_is_affected or "",
+                pol.summary or "",
+                reg.name if reg else "",
+            ]
+        ).lower()
+        score = sum(2 if tok in pol.title.lower() else 1 for tok in tokens if tok in haystack)
+        if pol.reference_code and ql and ql in pol.reference_code.lower():
+            score += 4
+        if ql and ql in pol.title.lower():
+            score += 4
+        if score <= 0:
+            continue
+        detail = (
+            f"{(pol.policy_kind or 'policy').replace('_', ' ').title()}"
+            + (f" ({pol.reference_code})" if pol.reference_code else "")
+            + f" · Status: {(pol.status or 'proposed').replace('_', ' ')}"
+            + (f" · Effective: {pol.effective_on.isoformat()}" if pol.effective_on else "")
+            + (
+                f" · {pol.what_changed}"
+                if pol.what_changed
+                else (f" · {pol.summary}" if pol.summary else "")
+            )
+        )
+        scored.append(
+            (
+                score,
+                {
+                    "title": pol.title,
+                    "detail": detail[:320],
+                    "url": f"/policies/{pol.slug}",
+                    "source_name": pol.source_name,
+                    "source_url": pol.source_url,
+                    "badge": f"policy · {(pol.status or 'proposed').replace('_', ' ')}",
+                },
+                (pol.source_name, pol.source_url),
             )
         )
 
@@ -2242,6 +2490,16 @@ def ask_gov_insights(
             select(GovernmentProject).where(GovernmentProject.publication_status == "verified")
         )
     )
+    verified_decisions = list(
+        session.exec(
+            select(GovernmentDecision).where(GovernmentDecision.publication_status == "verified")
+        )
+    )
+    verified_policies = list(
+        session.exec(
+            select(PolicyRegulation).where(PolicyRegulation.publication_status == "verified")
+        )
+    )
     facts, citation_pairs = _general_lookup_facts(
         q,
         ql,
@@ -2252,6 +2510,8 @@ def ask_gov_insights(
         activities,
         safe_limit,
         projects=verified_projects,
+        decisions=verified_decisions,
+        policies=verified_policies,
     )
     answer = (
         f"Found {len(facts)} verified record(s) matching '{q}'."

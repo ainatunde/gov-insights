@@ -29,6 +29,7 @@ from app.models import (
     GeneratedReport,
     GkgArticle,
     GkgArticleOfficial,
+    GovernmentDecision,
     GovernmentProject,
     Institution,
     OfficeMove,
@@ -36,6 +37,7 @@ from app.models import (
     Official,
     OfficialRelation,
     PartyMembership,
+    PolicyRegulation,
     Position,
     ProcurementAward,
     ProjectFinancialItem,
@@ -166,6 +168,15 @@ REPORT_CATALOG: dict[str, dict[str, str]] = {
         "summary": (
             "Overdue deadlines, revised completion timelines, prolonged information "
             "gaps (>180d), and proactive monitoring outcomes."
+        ),
+    },
+    "decisions-governance-monitor": {
+        "title": "Weekly Government Decisions & Executive Orders Monitor",
+        "cadence": "Weekly",
+        "audience": "Banks, Law Firms, Diplomatic Missions, Corporate Affairs",
+        "summary": (
+            "FEC, SEC, NEC approvals, presidential directives, executive orders, "
+            "and implementation follow-up status."
         ),
     },
 }
@@ -1955,6 +1966,20 @@ def _build_regulatory_policy_monitor(
         )
     )
 
+    policy_regulations = list(
+        session.exec(
+            select(PolicyRegulation)
+            .where(PolicyRegulation.publication_status == "verified")
+            .order_by(
+                desc(PolicyRegulation.announced_on),
+                desc(PolicyRegulation.effective_on),
+                desc(PolicyRegulation.created_at),
+                desc(PolicyRegulation.id),
+            )
+            .limit(20)
+        )
+    )
+
     off_ids = (
         {m.official_id for m in agency_moves}
         | {p.official_id for p in agency_positions}
@@ -1965,6 +1990,7 @@ def _build_regulatory_policy_monitor(
         | {m.to_institution_id for m in agency_moves if m.to_institution_id is not None}
         | {p.institution_id for p in agency_positions}
         | {e.institution_id for e in policy_bill_events + probe_events if e.institution_id is not None}
+        | {pol.regulator_institution_id for pol in policy_regulations if pol.regulator_institution_id is not None}
     )
     officials = _officials_map(session, off_ids)
     institutions = _institutions_map(session, inst_ids)
@@ -1975,6 +2001,7 @@ def _build_regulatory_policy_monitor(
             ("Tracked Agencies", len(agency_insts)),
             ("Agency Moves", len(agency_moves)),
             ("Bills & Directives", len(policy_bill_events)),
+            ("Policies & Circulars", len(policy_regulations)),
             ("Public Sector Probes", len(probe_events)),
         ],
     )
@@ -2030,6 +2057,46 @@ def _build_regulatory_policy_monitor(
         empty_message="No legislative bills, hearings, or policy directives recorded in this window.",
     )
 
+    if policy_regulations:
+        _render_section_header(
+            pdf,
+            "Verified Policies, Circulars & Regulatory Orders",
+            "Tracked government policies, regulatory circulars, rules, and effective dates.",
+        )
+        for pol in policy_regulations:
+            reg = institutions.get(pol.regulator_institution_id) if pol.regulator_institution_id else None
+            ref_tag = f" [{pol.reference_code}]" if pol.reference_code else ""
+            meta_parts = [
+                f"Status: {pol.status.replace('_', ' ').upper()}",
+                f"Effective: {_fmt_date(pol.effective_on)}",
+            ]
+            if pol.reference_code:
+                meta_parts.append(f"Ref: {pol.reference_code}")
+            if reg is not None:
+                meta_parts.append(f"Regulator: {reg.name}")
+
+            body_parts: list[str] = []
+            if pol.what_changed:
+                body_parts.append(f"What changed: {pol.what_changed}")
+            if pol.who_is_affected:
+                body_parts.append(f"Who is affected: {pol.who_is_affected}")
+            if not body_parts and pol.summary:
+                body_parts.append(pol.summary)
+
+            status_color = (
+                _EMERALD
+                if pol.status in {"effective", "enacted", "active"}
+                else (_RED_TEXT if pol.status in {"revoked", "suspended", "repealed"} else _AMBER_TEXT)
+            )
+            _render_item_block(
+                pdf,
+                heading=f"{pol.title}{ref_tag}",
+                meta="  |  ".join(meta_parts),
+                body=" | ".join(body_parts) or None,
+                citation=_fmt_citation(pol.source_name, pol.source_url, pol.effective_on or pol.announced_on),
+                status_color=status_color,
+            )
+
     _render_section_header(
         pdf,
         "Public Sector Probes & Oversight Investigations",
@@ -2049,7 +2116,7 @@ def _build_regulatory_policy_monitor(
         period_end=period_end,
         notes=[
             f"Agency scope covers {len(agency_insts)} active institutions classified as regulatory/statutory agencies.",
-            "Only source-attributed ActivityEvent and OfficeMove records linked to verified officials are included.",
+            "Only source-attributed ActivityEvent, OfficeMove, and verified PolicyRegulation records are included.",
         ],
     )
 
@@ -2058,6 +2125,7 @@ def _build_regulatory_policy_monitor(
         "agency_leadership_moves": len(agency_moves),
         "current_agency_heads": len(agency_positions),
         "policy_and_bill_events": len(policy_bill_events),
+        "policy_regulations": len(policy_regulations),
         "probe_events": len(probe_events),
     }
 
@@ -3732,6 +3800,257 @@ def _build_commitment_followup_report(
     }
 
 
+def _decision_status_color(status: str) -> tuple[int, int, int]:
+    norm = (status or "").strip().lower()
+    if norm in {"implemented", "in_implementation"}:
+        return _EMERALD
+    if norm in {"reversed", "suspended"}:
+        return _RED_TEXT
+    return _AMBER_TEXT
+
+
+def _render_decisions_blocks(
+    pdf: _BriefPDF,
+    decisions: list[GovernmentDecision],
+    institutions: dict[int, Institution],
+    projects_by_id: dict[int, GovernmentProject],
+    *,
+    empty_message: str,
+) -> None:
+    if not decisions:
+        _render_empty(pdf, empty_message)
+        return
+    for dec in decisions:
+        inst = institutions.get(dec.institution_id) if dec.institution_id is not None else None
+        proj = projects_by_id.get(dec.project_id) if dec.project_id is not None else None
+        uid_prefix = f"[{dec.canonical_uid}] " if dec.canonical_uid else ""
+        meta_parts = [
+            f"Kind: {dec.decision_kind.replace('_', ' ').title()}",
+            f"Authority: {dec.announcing_authority}",
+            f"Status: {dec.implementation_status.replace('_', ' ').upper()}",
+            f"Decision Date: {_fmt_date(dec.decision_date)}",
+        ]
+        if dec.effective_on is not None:
+            meta_parts.append(f"Effective: {_fmt_date(dec.effective_on)}")
+
+        body_parts: list[str] = [f"Sector: {dec.sector.replace('_', ' ').title()}"]
+        if inst is not None:
+            body_parts.append(f"Institution: {inst.name}")
+        if proj is not None:
+            body_parts.append(f"Linked Project: {proj.title}")
+        if dec.summary:
+            body_parts.append(dec.summary)
+        if dec.implementation_requirements:
+            body_parts.append(f"Requirements: {dec.implementation_requirements}")
+
+        _render_item_block(
+            pdf,
+            heading=f"{uid_prefix}{dec.title}",
+            meta="  |  ".join(meta_parts),
+            body=" | ".join(body_parts),
+            citation=_fmt_citation(dec.source_name, dec.source_url, dec.decision_date or dec.effective_on),
+            status_color=_decision_status_color(dec.implementation_status),
+        )
+
+
+def _build_decisions_governance_monitor(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    """Build the Weekly Government Decisions & Executive Orders Monitor."""
+    decisions = list(
+        session.exec(
+            select(GovernmentDecision)
+            .where(GovernmentDecision.publication_status == "verified")
+            .order_by(
+                desc(GovernmentDecision.decision_date),
+                desc(GovernmentDecision.effective_on),
+                desc(GovernmentDecision.created_at),
+                desc(GovernmentDecision.id),
+            )
+        )
+    )
+
+    period_decisions = (
+        list(
+            session.exec(
+                select(GovernmentDecision)
+                .where(
+                    GovernmentDecision.publication_status == "verified",
+                    *_date_or_dt_clauses(
+                        GovernmentDecision.decision_date,
+                        GovernmentDecision.created_at,
+                        period_start,
+                        period_end,
+                    ),
+                )
+                .order_by(desc(GovernmentDecision.decision_date), desc(GovernmentDecision.created_at))
+            )
+        )
+        if (period_start is not None or period_end is not None)
+        else decisions
+    )
+
+    inst_ids = {d.institution_id for d in decisions if d.institution_id is not None}
+    institutions = _institutions_map(session, inst_ids)
+
+    proj_ids = {d.project_id for d in decisions if d.project_id is not None}
+    projects_by_id = (
+        {
+            p.id: p
+            for p in session.exec(
+                select(GovernmentProject).where(
+                    GovernmentProject.id.in_(list(proj_ids)),
+                    GovernmentProject.publication_status == "verified",
+                )
+            )
+            if p.id is not None
+        }
+        if proj_ids
+        else {}
+    )
+
+    council_kinds = {"fec_approval", "sec_approval", "nec_resolution"}
+    directive_kinds = {"executive_order", "presidential_directive"}
+    council_decisions = [d for d in decisions if d.decision_kind in council_kinds]
+    directives_orders = [d for d in decisions if d.decision_kind in directive_kinds]
+    other_decisions = [
+        d for d in decisions if d.decision_kind not in (council_kinds | directive_kinds)
+    ]
+
+    ref_now = utcnow()
+    implemented_count = sum(1 for d in decisions if d.implementation_status == "implemented")
+    followup_due_count = sum(
+        1
+        for d in decisions
+        if d.next_followup_at is not None
+        and (
+            d.next_followup_at.replace(tzinfo=timezone.utc)
+            if d.next_followup_at.tzinfo is None
+            else d.next_followup_at.astimezone(timezone.utc)
+        )
+        <= ref_now
+    )
+
+    kind_counts: dict[str, int] = defaultdict(int)
+    status_counts: dict[str, int] = defaultdict(int)
+    for d in decisions:
+        kind_counts[d.decision_kind] += 1
+        status_counts[d.implementation_status] += 1
+
+    _render_kpis(
+        pdf,
+        [
+            ("Verified Decisions", len(decisions)),
+            ("FEC / SEC / NEC", len(council_decisions)),
+            ("Directives & Orders", len(directives_orders)),
+            ("Implemented", implemented_count),
+            ("Follow-Up Due", followup_due_count),
+        ],
+    )
+
+    _render_section_header(
+        pdf,
+        "1. FEC, SEC & NEC Approvals and Council Resolutions",
+        "Verified cabinet and economic council approvals, resolutions, and linked projects.",
+    )
+    _render_decisions_blocks(
+        pdf,
+        council_decisions[:15],
+        institutions,
+        projects_by_id,
+        empty_message="No verified FEC, SEC, or NEC decisions recorded.",
+    )
+
+    _render_section_header(
+        pdf,
+        "2. Presidential Directives & Executive Orders",
+        "Verified executive orders, presidential directives, and implementation mandates.",
+    )
+    _render_decisions_blocks(
+        pdf,
+        directives_orders[:15],
+        institutions,
+        projects_by_id,
+        empty_message="No verified presidential directives or executive orders recorded.",
+    )
+
+    if other_decisions:
+        _render_section_header(
+            pdf,
+            "3. Legislative Resolutions, Circulars & Regulatory Rulings",
+            "Additional verified governance decisions outside executive council and presidential channels.",
+        )
+        _render_decisions_blocks(
+            pdf,
+            other_decisions[:12],
+            institutions,
+            projects_by_id,
+            empty_message="No additional verified decisions recorded.",
+        )
+
+    _render_section_header(
+        pdf,
+        "4. Implementation & Follow-Up Status Tracker",
+        "Breakdown of verified decisions by implementation status and scheduled follow-up checkpoints.",
+    )
+    if decisions:
+        status_rows = [
+            [status.replace("_", " ").title(), str(cnt)]
+            for status, cnt in sorted(status_counts.items())
+        ]
+        _render_table(
+            pdf,
+            ["Implementation Status", "Count"],
+            status_rows,
+            [0.72, 0.28],
+        )
+
+        followup_rows: list[list[str]] = []
+        for dec in decisions[:15]:
+            followup_rows.append(
+                [
+                    dec.title,
+                    dec.announcing_authority,
+                    dec.implementation_status.replace("_", " ").title(),
+                    _fmt_date(dec.decision_date),
+                    _fmt_date(dec.next_followup_at),
+                ]
+            )
+        _render_table(
+            pdf,
+            ["Decision Title", "Authority", "Status", "Decided", "Next Follow-Up"],
+            followup_rows,
+            [0.34, 0.22, 0.16, 0.14, 0.14],
+        )
+    else:
+        _render_empty(pdf, "No verified government decisions on record for follow-up tracking.")
+
+    _render_coverage_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        notes=[
+            f"Registry includes {len(decisions)} verified GovernmentDecision record(s) ({len(period_decisions)} dated/logged inside the reporting window).",
+            "Implementation status reflects source-attributed announcements and follow-up verifications; 'announced' does not imply non-implementation.",
+        ],
+    )
+
+    return {
+        "verified_decisions": len(decisions),
+        "period_decisions": len(period_decisions),
+        "council_approvals": len(council_decisions),
+        "directives_and_orders": len(directives_orders),
+        "implemented_count": implemented_count,
+        "followup_due_count": followup_due_count,
+        "by_kind": dict(sorted(kind_counts.items())),
+        "by_implementation_status": dict(sorted(status_counts.items())),
+    }
+
+
 _BUILDERS = {
     "nigeria-government-brief": _build_nigeria_government_brief,
     "appointments-tracker": _build_appointments_tracker,
@@ -3746,6 +4065,7 @@ _BUILDERS = {
     "mou-agreements-monitor": _build_mou_agreements_monitor,
     "investment-commitments-report": _build_investment_commitments_report,
     "commitment-followup-report": _build_commitment_followup_report,
+    "decisions-governance-monitor": _build_decisions_governance_monitor,
 }
 
 

@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#FFFFFF" />
-  <meta property="og:title" content="{{ og_title or title or 'Gov Insights' }}" />
-  <meta property="og:description" content="{{ og_description or 'Source-attributed intelligence on Nigerian politicians, judges, and 774 LGAs.' }}" />
+  <meta property="og:title" content="{{ og_title|default('') or title|default('Gov Insights') }}" />
+  <meta property="og:description" content="{{ og_description|default('') or 'Source-attributed intelligence on Nigerian politicians, judges, and 774 LGAs.' }}" />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary" />
   <title>{% block title %}{{ title|default('Nigeria Gov Insights') }}{% endblock %} · Nigeria Gov Insights</title>
