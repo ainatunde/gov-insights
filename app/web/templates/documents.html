@@ -231,27 +231,27 @@
         {% for doc in doc_list %}
         <tr class="hover:bg-slate-50/70 transition-colors">
           <td class="px-5 py-3.5 max-w-md">
-            {% if doc.canonical_uid %}
+            {% if doc.canonical_uid is defined and doc.canonical_uid %}
             <span class="inline-block font-mono text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 mb-1">
               {{ doc.canonical_uid }}
             </span>
             {% endif %}
             <div>
-              <a href="/documents/{{ doc.slug }}" class="font-semibold text-slate-900 hover:text-emerald-700 transition-colors">
+              <a href="/documents/{{ doc.slug }}" class="block py-0.5 font-semibold text-slate-900 hover:text-emerald-700 underline-offset-2 hover:underline transition-colors">
                 {{ doc.title }}
               </a>
             </div>
-            {% if doc.summary %}
+            {% if doc.summary is defined and doc.summary %}
             <p class="mt-0.5 text-xs text-slate-500 line-clamp-1">{{ doc.summary }}</p>
             {% endif %}
           </td>
           <td class="px-4 py-3.5 whitespace-nowrap">
             <span class="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700">
-              {{ (doc.doc_kind or 'other') | replace('_', ' ') | title }}
+              {{ (doc.doc_kind|default('other') or 'other') | replace('_', ' ') | title }}
             </span>
           </td>
           <td class="px-4 py-3.5 whitespace-nowrap text-xs tabular-nums text-slate-600">
-            {% if doc.published_on %}
+            {% if doc.published_on is defined and doc.published_on %}
               {{ doc.published_on.strftime('%d %b %Y') if doc.published_on.strftime is defined else doc.published_on }}
             {% else %}
               <span class="text-slate-400">—</span>
@@ -261,17 +261,17 @@
             v{{ doc.version_count|default(1) }}
           </td>
           <td class="px-4 py-3.5 whitespace-nowrap">
-            {{ doc_status_badge(doc.status) }}
+            {{ doc_status_badge(doc.status|default('active')) }}
           </td>
           <td class="px-4 py-3.5 whitespace-nowrap font-mono text-xs text-slate-600">
-            {% if doc.content_sha256 %}
+            {% if doc.content_sha256 is defined and doc.content_sha256 %}
               <span title="{{ doc.content_sha256 }}">{{ doc.content_sha256[:12] }}</span>
             {% else %}
               <span class="text-slate-400">—</span>
             {% endif %}
           </td>
           <td class="px-5 py-3.5 whitespace-nowrap text-right">
-            {% if doc.url %}
+            {% if doc.url is defined and doc.url %}
             <a
               href="{{ doc.url }}"
               target="_blank"

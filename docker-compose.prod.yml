@@ -49,7 +49,7 @@ services:
   migrate:
     build: .
     restart: "no"
-    command: ["alembic", "upgrade", "head"]
+    command: ["sh", "-c", "alembic upgrade head && python -m app.seed"]
     depends_on:
       db:
         condition: service_healthy

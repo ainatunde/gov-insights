@@ -1,0 +1,133 @@
+{% set counts_map = map_counts if (map_counts is defined and map_counts is mapping) else {} %}
+{% set base = map_base_url if (map_base_url is defined and map_base_url) else '/regions/' %}
+{% set heading = map_title if (map_title is defined and map_title) else 'Nigeria State & FCT Coverage Map' %}
+
+{% set state_tiles = [
+  ('sokoto', 'Sokoto', 'SK', 1, 0),
+  ('zamfara', 'Zamfara', 'ZM', 2, 0),
+  ('katsina', 'Katsina', 'KT', 3, 0),
+  ('jigawa', 'Jigawa', 'JG', 4, 0),
+  ('yobe', 'Yobe', 'YB', 5, 0),
+  ('borno', 'Borno', 'BO', 6, 0),
+
+  ('kebbi', 'Kebbi', 'KB', 0, 1),
+  ('kaduna', 'Kaduna', 'KD', 2, 1),
+  ('kano', 'Kano', 'KN', 3, 1),
+  ('bauchi', 'Bauchi', 'BA', 4, 1),
+  ('gombe', 'Gombe', 'GM', 5, 1),
+  ('adamawa', 'Adamawa', 'AD', 6, 1),
+
+  ('niger', 'Niger', 'NG', 1, 2),
+  ('fct', 'FCT Abuja', 'FC', 2, 2),
+  ('nasarawa', 'Nasarawa', 'NS', 3, 2),
+  ('plateau', 'Plateau', 'PL', 4, 2),
+  ('taraba', 'Taraba', 'TR', 5, 2),
+
+  ('kwara', 'Kwara', 'KW', 0, 3),
+  ('kogi', 'Kogi', 'KG', 2, 3),
+  ('benue', 'Benue', 'BN', 4, 3),
+
+  ('oyo', 'Oyo', 'OY', 0, 4),
+  ('osun', 'Osun', 'OS', 1, 4),
+  ('ekiti', 'Ekiti', 'EK', 2, 4),
+  ('edo', 'Edo', 'ED', 3, 4),
+  ('enugu', 'Enugu', 'EN', 4, 4),
+  ('ebonyi', 'Ebonyi', 'EB', 5, 4),
+  ('cross-river', 'Cross River', 'CR', 6, 4),
+
+  ('ogun', 'Ogun', 'OG', 0, 5),
+  ('ondo', 'Ondo', 'ON', 1, 5),
+  ('delta', 'Delta', 'DT', 2, 5),
+  ('anambra', 'Anambra', 'AN', 3, 5),
+  ('imo', 'Imo', 'IM', 4, 5),
+  ('abia', 'Abia', 'AB', 5, 5),
+
+  ('lagos', 'Lagos', 'LA', 0, 6),
+  ('bayelsa', 'Bayelsa', 'BY', 2, 6),
+  ('rivers', 'Rivers', 'RV', 3, 6),
+  ('akwa-ibom', 'Akwa Ibom', 'AK', 4, 6)
+] %}
+
+{% set ns_map = namespace(active_states=0, total_records=0) %}
+{% for slug, _name, _code, _col, _row in state_tiles %}
+  {% set val = (counts_map.get(slug, 0) or 0) | int %}
+  {% if val > 0 %}
+    {% set ns_map.active_states = ns_map.active_states + 1 %}
+    {% set ns_map.total_records = ns_map.total_records + val %}
+  {% endif %}
+{% endfor %}
+
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-xs" aria-label="{{ heading }}">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+    <div>
+      <h2 class="text-sm sm:text-base font-bold tracking-tight text-slate-900">{{ heading }}</h2>
+      <p class="text-xs text-slate-500">Geographically arranged cartogram of Nigeria's 36 States &amp; FCT. Select any tile to open its regional profile.</p>
+    </div>
+    <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">
+      36 States + FCT{% if ns_map.active_states > 0 %} · {{ ns_map.active_states }} active ({{ ns_map.total_records }}){% endif %}
+    </span>
+  </div>
+
+  <div class="mt-4 rounded-xl border border-slate-100 bg-slate-50/70 p-2 sm:p-3">
+    <svg viewBox="0 0 760 430" class="w-full h-auto" role="img" aria-label="Nigeria 36 States and FCT Map">
+      {% for slug, name, code, col, row in state_tiles %}
+        {% set cnt = (counts_map.get(slug, 0) or 0) | int %}
+        {% set x = 35 + (col * 100) %}
+        {% set y = 23 + (row * 56) %}
+        {% if cnt >= 6 %}
+          {% set fill_c = '#047857' %}
+          {% set stroke_c = '#065f46' %}
+          {% set text_c = '#ffffff' %}
+          {% set sub_c = '#d1fae5' %}
+        {% elif cnt >= 3 %}
+          {% set fill_c = '#6ee7b7' %}
+          {% set stroke_c = '#10b981' %}
+          {% set text_c = '#0f172a' %}
+          {% set sub_c = '#065f46' %}
+        {% elif cnt >= 1 %}
+          {% set fill_c = '#d1fae5' %}
+          {% set stroke_c = '#6ee7b7' %}
+          {% set text_c = '#0f172a' %}
+          {% set sub_c = '#047857' %}
+        {% else %}
+          {% set fill_c = '#f1f5f9' %}
+          {% set stroke_c = '#cbd5e1' %}
+          {% set text_c = '#0f172a' %}
+          {% set sub_c = '#64748b' %}
+        {% endif %}
+      <a href="{{ base }}{{ slug }}" class="hover:opacity-90 focus:outline-none">
+        <g>
+          <title>{{ name }}: {{ cnt }}</title>
+          <rect x="{{ x }}" y="{{ y }}" width="90" height="48" rx="8" fill="{{ fill_c }}" stroke="{{ stroke_c }}" stroke-width="1.5" />
+          <text x="{{ x + 45 }}" y="{{ y + 22 }}" text-anchor="middle" fill="{{ text_c }}" font-size="13" font-weight="700" font-family="ui-sans-serif, system-ui, sans-serif">{{ code }}</text>
+          <text x="{{ x + 45 }}" y="{{ y + 36 }}" text-anchor="middle" fill="{{ sub_c }}" font-size="9.5" font-weight="500" font-family="ui-sans-serif, system-ui, sans-serif">{{ name[:11] }}{% if cnt > 0 %} · {{ cnt }}{% endif %}</text>
+        </g>
+      </a>
+      {% endfor %}
+    </svg>
+  </div>
+
+  <!-- Horizontal Color Legend -->
+  <div class="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+    <div class="flex flex-wrap items-center gap-3">
+      <span class="font-semibold text-slate-700">Coverage Scale:</span>
+      <span class="inline-flex items-center gap-1.5">
+        <span class="inline-block h-3.5 w-3.5 rounded border border-[#cbd5e1] bg-[#f1f5f9]"></span>
+        <span>0</span>
+      </span>
+      <span class="inline-flex items-center gap-1.5">
+        <span class="inline-block h-3.5 w-3.5 rounded border border-[#6ee7b7] bg-[#d1fae5]"></span>
+        <span>1–2</span>
+      </span>
+      <span class="inline-flex items-center gap-1.5">
+        <span class="inline-block h-3.5 w-3.5 rounded border border-[#10b981] bg-[#6ee7b7]"></span>
+        <span>3–5</span>
+      </span>
+      <span class="inline-flex items-center gap-1.5">
+        <span class="inline-block h-3.5 w-3.5 rounded border border-[#065f46] bg-[#047857]"></span>
+        <span>6+</span>
+      </span>
+    </div>
+    <span class="text-[11px] text-slate-500">Click any state or FCT tile to view regional details</span>
+  </div>
+</section>

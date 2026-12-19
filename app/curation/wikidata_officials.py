@@ -31,6 +31,7 @@ log = logging.getLogger("curation.wikidata_officials")
 WIKIDATA_SPARQL_ENDPOINT = "https://query.wikidata.org/sparql"
 WIKIDATA_API_ENDPOINT = "https://www.wikidata.org/w/api.php"
 WIKIDATA_SOURCE_NAME = "Wikidata"
+SPARQL_MAX_PAGE = 25
 
 # Core Wikidata QIDs for Nigerian public offices & roles:
 # Q1033 Nigeria, Q82955 politician, Q16533 judge, Q500282 President of Nigeria,
@@ -868,6 +869,132 @@ def upsert_wikidata_official(
     return official
 
 
+def _new_wikidata_client() -> httpx.Client:
+    return httpx.Client(
+        timeout=30.0,
+        headers={"User-Agent": "gov-insights/0.1 (https://github.com/ainatunde/gov-insights; ops@gov-insights.ng)"},
+        follow_redirects=True,
+    )
+
+
+def _is_retryable_sparql_error(exc: Exception) -> bool:
+    if isinstance(exc, httpx.ReadTimeout):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        return exc.response.status_code in (429, 504)
+    return False
+
+
+def _official_exists_for_parsed(session: Session, parsed: dict[str, Any]) -> bool:
+    qid = str(parsed.get("qid") or "").strip() or None
+    raw_name = str(parsed.get("name") or qid or "").strip()
+    norm = normalize_name(raw_name) or slugify(raw_name)
+    if qid and session.exec(select(Official.id).where(Official.wikidata_qid == qid)).first() is not None:
+        return True
+    if norm:
+        return (
+            session.exec(
+                select(Official.id).where(
+                    Official.normalized_name == norm,
+                    Official.wikidata_qid.is_(None),  # type: ignore[union-attr]
+                )
+            ).first()
+            is not None
+        )
+    return False
+
+
+def _fetch_and_upsert_qid_chunk(
+    session: Session,
+    chunk: list[str],
+    *,
+    client: httpx.Client,
+) -> tuple[int, int, int]:
+    """Fetch a chunk of QIDs via ``wbgetentities``, resolve references, and upsert officials."""
+    ent_resp = client.get(
+        WIKIDATA_API_ENDPOINT,
+        params={
+            "action": "wbgetentities",
+            "ids": "|".join(chunk),
+            "props": "labels|claims|sitelinks",
+            "languages": "en",
+            "format": "json",
+        },
+    )
+    ent_resp.raise_for_status()
+    entities = ent_resp.json().get("entities") or {}
+    valid_entities = [
+        entity
+        for entity in entities.values()
+        if isinstance(entity, dict) and entity.get("missing") is None
+    ]
+    label_map = resolve_qids(collect_referenced_qids(valid_entities), client=client)
+    created = 0
+    updated = 0
+    for entity in valid_entities:
+        parsed = parse_wikidata_entity(entity, label_map=label_map)
+        if not parsed.get("name"):
+            continue
+        existed = _official_exists_for_parsed(session, parsed)
+        upsert_wikidata_official(session, parsed)
+        if existed:
+            updated += 1
+        else:
+            created += 1
+    session.commit()
+    return len(valid_entities), created, updated
+
+
+def sync_wikidata_qids(
+    session: Session,
+    qids: list[str],
+    *,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Fetch and upsert specific Wikidata QIDs directly via ``wbgetentities`` in chunks of 25."""
+    clean_qids = list(
+        dict.fromkeys(
+            q.strip()
+            for q in qids
+            if isinstance(q, str) and _QID_RE.fullmatch(q.strip())
+        )
+    )
+    summary: dict[str, Any] = {
+        "requested": len(clean_qids),
+        "fetched": 0,
+        "created": 0,
+        "updated": 0,
+        "errors": [],
+    }
+    if not clean_qids:
+        return summary
+
+    own_client = client is None
+    if own_client:
+        client = _new_wikidata_client()
+    assert client is not None
+
+    try:
+        for start in range(0, len(clean_qids), SPARQL_MAX_PAGE):
+            chunk = clean_qids[start : start + SPARQL_MAX_PAGE]
+            try:
+                fetched, created, updated = _fetch_and_upsert_qid_chunk(
+                    session, chunk, client=client
+                )
+                summary["fetched"] += fetched
+                summary["created"] += created
+                summary["updated"] += updated
+            except Exception as exc:  # noqa: BLE001
+                session.rollback()
+                msg = f"{type(exc).__name__}: {exc}"[:200]
+                summary["errors"].append(msg)
+                log.warning("Wikidata direct QID chunk sync failed (%d QIDs): %s", len(chunk), msg)
+    finally:
+        if own_client:
+            client.close()
+    return summary
+
+
 def sync_wikidata_batch(
     session: Session,
     *,
@@ -878,62 +1005,60 @@ def sync_wikidata_batch(
     """Fetch a batch of Nigerian officials from Wikidata SPARQL + wbgetentities and upsert them."""
     own_client = client is None
     if own_client:
-        client = httpx.Client(
-            timeout=30.0,
-            headers={"User-Agent": "gov-insights/0.1 (https://github.com/ainatunde/gov-insights; ops@gov-insights.ng)"},
-            follow_redirects=True,
-        )
+        client = _new_wikidata_client()
+    assert client is not None
+
     summary: dict[str, Any] = {"status": "ok", "qids": 0, "upserted": 0, "errors": []}
     try:
-        sparql = build_wikidata_sparql(limit=limit, offset=offset)
-        resp = client.get(  # type: ignore[union-attr]
-            WIKIDATA_SPARQL_ENDPOINT,
-            params={"query": sparql, "format": "json"},
-        )
-        resp.raise_for_status()
-        bindings = (resp.json().get("results") or {}).get("bindings") or []
+        remaining = max(0, int(limit))
+        current_offset = max(0, int(offset))
         qids: list[str] = []
-        for row in bindings:
-            uri = str((row.get("person") or {}).get("value") or "")
-            qid = uri.rsplit("/", 1)[-1]
-            if qid.startswith("Q") and qid not in qids:
-                qids.append(qid)
-        summary["qids"] = len(qids)
 
-        for start in range(0, len(qids), 50):
-            chunk = qids[start : start + 50]
-            ent_resp = client.get(  # type: ignore[union-attr]
-                WIKIDATA_API_ENDPOINT,
-                params={
-                    "action": "wbgetentities",
-                    "ids": "|".join(chunk),
-                    "props": "labels|claims|sitelinks",
-                    "languages": "en",
-                    "format": "json",
-                },
-            )
-            ent_resp.raise_for_status()
-            entities = ent_resp.json().get("entities") or {}
-            valid_entities = [
-                entity
-                for entity in entities.values()
-                if isinstance(entity, dict) and entity.get("missing") is None
-            ]
-            label_map = resolve_qids(collect_referenced_qids(valid_entities), client=client)
-            for entity in valid_entities:
-                parsed = parse_wikidata_entity(entity, label_map=label_map)
-                if not parsed.get("name"):
-                    continue
-                upsert_wikidata_official(session, parsed)
-                summary["upserted"] += 1
-            session.commit()
+        while remaining > 0:
+            page_size = min(SPARQL_MAX_PAGE, remaining)
+            actual_size = page_size
+            sparql = build_wikidata_sparql(limit=page_size, offset=current_offset)
+            try:
+                resp = client.get(
+                    WIKIDATA_SPARQL_ENDPOINT,
+                    params={"query": sparql, "format": "json"},
+                )
+                resp.raise_for_status()
+            except Exception as exc:  # noqa: BLE001
+                if not _is_retryable_sparql_error(exc):
+                    raise
+                actual_size = max(1, page_size // 2)
+                retry_sparql = build_wikidata_sparql(limit=actual_size, offset=current_offset)
+                resp = client.get(
+                    WIKIDATA_SPARQL_ENDPOINT,
+                    params={"query": retry_sparql, "format": "json"},
+                )
+                resp.raise_for_status()
+
+            bindings = (resp.json().get("results") or {}).get("bindings") or []
+            for row in bindings:
+                uri = str((row.get("person") or {}).get("value") or "")
+                qid = uri.rsplit("/", 1)[-1]
+                if qid.startswith("Q") and qid not in qids:
+                    qids.append(qid)
+
+            if not bindings or len(bindings) < actual_size:
+                break
+            current_offset += actual_size
+            remaining -= actual_size
+
+        summary["qids"] = len(qids)
+        for start in range(0, len(qids), SPARQL_MAX_PAGE):
+            chunk = qids[start : start + SPARQL_MAX_PAGE]
+            _, created, updated = _fetch_and_upsert_qid_chunk(session, chunk, client=client)
+            summary["upserted"] += created + updated
     except Exception as exc:  # noqa: BLE001
         session.rollback()
         summary["status"] = "error"
         summary["errors"].append(f"{type(exc).__name__}: {exc}"[:200])
         log.warning("Wikidata batch sync failed: %s", summary["errors"][-1])
     finally:
-        if own_client and client is not None:
+        if own_client:
             client.close()
     return summary
 

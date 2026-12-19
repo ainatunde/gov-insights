@@ -371,6 +371,21 @@
   </form>
 </section>
 
+<!-- Nigeria 36 States + FCT Coverage Map -->
+{% if map_counts is not defined %}
+  {% set _derived_map = {} %}
+  {% for g in (ins.get('geographic_concentration', []) or []) %}
+    {% set _gs = g.get('state_slug', g.get('region_slug', g.get('slug', ''))) if g is mapping else g.slug|default('') %}
+    {% set _gc = (g.get('count', g.get('project_count', g.get('projects_count', 0))) if g is mapping else g.count|default(0)) | int %}
+    {% if _gs %}
+      {% set _ = _derived_map.update({_gs: _gc}) %}
+    {% endif %}
+  {% endfor %}
+  {% set map_counts = _derived_map %}
+{% endif %}
+{% if map_title is not defined %}{% set map_title = 'Nigeria State & FCT Project Coverage' %}{% endif %}
+{% include "_nigeria_map.html" %}
+
 <!-- Geographic Concentration Mini Bar Chart -->
 {% if geo_list %}
 {% set ns_geo = namespace(max_cnt=1) %}

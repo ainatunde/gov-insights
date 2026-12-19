@@ -35,6 +35,16 @@ class Settings(BaseSettings):
     enable_scheduler: bool = False
     anthropic_api_key: str = ""
 
+    # Optional external embedding service (OpenAI-compatible /v1/embeddings or Ollama /api/embed)
+    embeddings_url: str = ""
+    embeddings_model: str = "nomic-embed-text"
+    embeddings_api_key: str = ""
+    embeddings_timeout_seconds: float = 15.0
+    embeddings_url: str = ""
+    embeddings_model: str = "embeddinggemma"
+    embeddings_api_key: str = ""
+    embeddings_timeout_seconds: float = 15.0
+
     # Optional SMTP for alert email delivery (falls back to queued in-DB when unset)
     smtp_host: str = ""
     smtp_port: int = 587

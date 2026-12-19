@@ -15,7 +15,12 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from app.alerts.service import subscribe_official, subscribe_watchlist, unsubscribe_by_token
+from app.alerts.service import (
+    process_alert_retries,
+    subscribe_official,
+    subscribe_watchlist,
+    unsubscribe_by_token,
+)
 from app.analytics.coverage import national_coverage_report
 from app.analytics.finance import (
     contractor_profile_summary,
@@ -48,16 +53,19 @@ from app.curation.public_finance import (
 from app.curation.wikidata_officials import sync_wikidata_batch
 from app.curation.worldbank import ingest_worldbank_indicators, ingest_worldbank_nigeria_projects
 from app.database import get_session
-from app.documents.service import (
-    ingest_official_rss_documents,
-    recheck_due_documents,
-    source_health_summary,
-)
-from app.governance.policies import regulatory_change_monitor
+from app.documents.service import source_health_summary
+from app.embeddings.client import get_embedding_client
+from app.embeddings.jobs import index_missing_embeddings
+from app.governance.decisions import upsert_government_decision
+from app.governance.policies import regulatory_change_monitor, upsert_policy_regulation
 from app.governance.specialized import (
     diplomatic_country_profiles,
     regional_indicators_comparison,
+    upsert_audit_finding,
+    upsert_judicial_case,
+    upsert_legislative_bill,
 )
+from app.tasks import enqueue_or_run, run_documents_rss_and_recheck_task
 from app.guardian.checks import reconcile_project_guardian_issues, run_all_checks
 from app.media.store import file_for
 from app.models import (
@@ -75,6 +83,8 @@ from app.models import (
     POLICY_STATUSES,
     ActivityEvent,
     AdminRegion,
+    AlertEvent,
+    AlertSubscription,
     AuditFinding,
     BudgetAllocation,
     Correction,
@@ -129,7 +139,17 @@ from app.reports.generator import (
     generate_scheduled_reports,
     required_feature_for_report,
 )
-from app.web.export import export_judiciary_csv, export_lgas_csv, export_officials_csv
+from app.web.export import (
+    export_audits_csv,
+    export_bills_csv,
+    export_decisions_csv,
+    export_follow_the_money_json,
+    export_judiciary_csv,
+    export_lgas_csv,
+    export_officials_csv,
+    export_policies_csv,
+    export_projects_csv,
+)
 from app.web.ratelimit import rate_limit
 from app.web.sharedcache import bump_generation
 
@@ -216,6 +236,215 @@ def download_lgas_csv(session: Session = Depends(get_session)):
     )
 
 
+@router.get("/export/projects.csv")
+def download_projects_csv(session: Session = Depends(get_session)):
+    return Response(
+        content=export_projects_csv(session),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gov-insights-projects.csv"'},
+    )
+
+
+@router.get("/export/decisions.csv")
+def download_decisions_csv(session: Session = Depends(get_session)):
+    return Response(
+        content=export_decisions_csv(session),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gov-insights-decisions.csv"'},
+    )
+
+
+@router.get("/export/policies.csv")
+def download_policies_csv(session: Session = Depends(get_session)):
+    return Response(
+        content=export_policies_csv(session),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gov-insights-policies.csv"'},
+    )
+
+
+@router.get("/export/bills.csv")
+def download_bills_csv(session: Session = Depends(get_session)):
+    return Response(
+        content=export_bills_csv(session),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gov-insights-bills.csv"'},
+    )
+
+
+@router.get("/export/audits.csv")
+def download_audits_csv(session: Session = Depends(get_session)):
+    return Response(
+        content=export_audits_csv(session),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gov-insights-audits.csv"'},
+    )
+
+
+@router.get("/export/follow-the-money.json")
+def download_follow_the_money_json(session: Session = Depends(get_session)):
+    return Response(
+        content=export_follow_the_money_json(session),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gov-insights-follow-the-money.json"'},
+    )
+
+
+@router.get("/search", response_class=HTMLResponse)
+def web_search(
+    request: Request,
+    q: str = Query(default=""),
+    tab: str = Query(default="all"),
+    session: Session = Depends(get_session),
+):
+    clean_q = q.strip()
+    valid_tabs = (
+        "all",
+        "officials",
+        "institutions",
+        "projects",
+        "decisions",
+        "policies",
+        "documents",
+        "bills",
+        "cases",
+        "audits",
+        "diplomacy",
+        "regions",
+    )
+    selected_tab = tab.strip() if tab.strip() in valid_tabs else "all"
+    empty_results: dict[str, list] = {k: [] for k in valid_tabs if k != "all"}
+    if not clean_q:
+        counts = {k: 0 for k in empty_results}
+        counts["total"] = 0
+        return templates.TemplateResponse(
+            request,
+            "search.html",
+            {
+                "title": "Unified Search — Gov Insights",
+                "active_nav": "",
+                "q": "",
+                "selected_tab": selected_tab,
+                "results": empty_results,
+                "counts": counts,
+            },
+        )
+
+    like = f"%{clean_q}%"
+    results = {
+        "officials": list(
+            session.exec(
+                select(Official)
+                .where(Official.active == True, Official.publication_status == "verified", Official.name.ilike(like))  # noqa: E712
+                .limit(20)
+            )
+        ),
+        "institutions": list(session.exec(select(Institution).where(Institution.name.ilike(like)).limit(20))),
+        "projects": list(
+            session.exec(
+                select(GovernmentProject)
+                .where(
+                    GovernmentProject.publication_status == "verified",
+                    (GovernmentProject.title.ilike(like) | GovernmentProject.aliases_json.ilike(like)),
+                )
+                .limit(20)
+            )
+        ),
+        "decisions": list(
+            session.exec(
+                select(GovernmentDecision)
+                .where(
+                    GovernmentDecision.publication_status == "verified",
+                    (GovernmentDecision.title.ilike(like) | GovernmentDecision.summary.ilike(like)),
+                )
+                .limit(20)
+            )
+        ),
+        "policies": list(
+            session.exec(
+                select(PolicyRegulation)
+                .where(
+                    PolicyRegulation.publication_status == "verified",
+                    (
+                        PolicyRegulation.title.ilike(like)
+                        | PolicyRegulation.what_changed.ilike(like)
+                        | PolicyRegulation.reference_code.ilike(like)
+                    ),
+                )
+                .limit(20)
+            )
+        ),
+        "documents": list(
+            session.exec(
+                select(PublicDocument)
+                .where(
+                    PublicDocument.publication_status == "verified",
+                    (PublicDocument.title.ilike(like) | PublicDocument.summary.ilike(like)),
+                )
+                .limit(20)
+            )
+        ),
+        "bills": list(
+            session.exec(
+                select(LegislativeBill)
+                .where(
+                    LegislativeBill.publication_status == "verified",
+                    (LegislativeBill.title.ilike(like) | LegislativeBill.bill_number.ilike(like)),
+                )
+                .limit(20)
+            )
+        ),
+        "cases": list(
+            session.exec(
+                select(JudicialCase)
+                .where(
+                    JudicialCase.publication_status == "verified",
+                    (JudicialCase.title.ilike(like) | JudicialCase.suit_number.ilike(like)),
+                )
+                .limit(20)
+            )
+        ),
+        "audits": list(
+            session.exec(
+                select(AuditFinding)
+                .where(
+                    AuditFinding.publication_status == "verified",
+                    (AuditFinding.title.ilike(like) | AuditFinding.summary.ilike(like)),
+                )
+                .limit(20)
+            )
+        ),
+        "diplomacy": list(
+            session.exec(
+                select(DiplomaticEngagement)
+                .where(
+                    DiplomaticEngagement.publication_status == "verified",
+                    (
+                        DiplomaticEngagement.title.ilike(like)
+                        | DiplomaticEngagement.partner_country_code.ilike(like)
+                    ),
+                )
+                .limit(20)
+            )
+        ),
+        "regions": list(session.exec(select(AdminRegion).where(AdminRegion.name.ilike(like)).limit(20))),
+    }
+    counts = {k: len(v) for k, v in results.items()}
+    counts["total"] = sum(counts.values())
+    return templates.TemplateResponse(
+        request,
+        "search.html",
+        {
+            "title": f"Search: {clean_q} — Gov Insights",
+            "active_nav": "",
+            "q": clean_q,
+            "selected_tab": selected_tab,
+            "results": results,
+            "counts": counts,
+        },
+    )
+
+
 @router.get("/", response_class=HTMLResponse)
 def home_page(request: Request, q: str = Query(default=""), session: Session = Depends(get_session)):
     stats = {
@@ -263,6 +492,47 @@ def home_page(request: Request, q: str = Query(default=""), session: Session = D
             )
     featured_officials = [{"official": o, "current_positions": cur_pos_by_off.get(o.id, [])} for o in featured_raw]
 
+    all_verified_projects = list(
+        session.exec(select(GovernmentProject).where(GovernmentProject.publication_status == "verified"))
+    )
+    ftm_totals = follow_the_money_chain(session)
+    doc_health = source_health_summary(session)
+    intel_pulse = {
+        "projects_count": len(all_verified_projects),
+        "secured_ngn": ftm_totals["stages"]["projects"]["financing_secured"],
+        "decisions_count": session.exec(
+            select(func.count(GovernmentDecision.id)).where(GovernmentDecision.publication_status == "verified")
+        ).one(),
+        "policies_count": session.exec(
+            select(func.count(PolicyRegulation.id)).where(PolicyRegulation.publication_status == "verified")
+        ).one(),
+        "documents_count": doc_health["total_documents"],
+        "healthy_sources": doc_health["healthy_sources"],
+        "total_sources": doc_health["total_sources"],
+        "bills_count": session.exec(
+            select(func.count(LegislativeBill.id)).where(LegislativeBill.publication_status == "verified")
+        ).one(),
+        "audits_count": session.exec(
+            select(func.count(AuditFinding.id)).where(AuditFinding.publication_status == "verified")
+        ).one(),
+        "latest_decisions": list(
+            session.exec(
+                select(GovernmentDecision)
+                .where(GovernmentDecision.publication_status == "verified")
+                .order_by(GovernmentDecision.decision_date.desc(), GovernmentDecision.id.desc())
+                .limit(4)
+            )
+        ),
+        "latest_policies": list(
+            session.exec(
+                select(PolicyRegulation)
+                .where(PolicyRegulation.publication_status == "verified")
+                .order_by(PolicyRegulation.announced_on.desc(), PolicyRegulation.id.desc())
+                .limit(4)
+            )
+        ),
+    }
+
     return templates.TemplateResponse(
         request,
         "home.html",
@@ -272,6 +542,7 @@ def home_page(request: Request, q: str = Query(default=""), session: Session = D
             "og_description": "Track Nigerian politicians, judges, and 774 LGA officials — current offices, career timelines, and verified connections.",
             "active_nav": "home",
             "stats": stats,
+            "intel_pulse": intel_pulse,
             "recent_moves": recent_moves,
             "recent_news": recent_news,
             "recent_gdelt": recent_gdelt,
@@ -769,6 +1040,15 @@ def local_governments_explorer(
                 }
             )
 
+    lga_map_counts: dict[str, int] = {}
+    all_states_for_map = list(session.exec(select(AdminRegion).where(AdminRegion.kind == "state")))
+    all_lgas_for_map = list(session.exec(select(AdminRegion).where(AdminRegion.kind == "lga")))
+    state_slug_by_id = {st.id: st.slug for st in all_states_for_map if st.id is not None}
+    for lr in all_lgas_for_map:
+        st_slug = state_slug_by_id.get(lr.parent_id) if lr.parent_id is not None else None
+        if st_slug:
+            lga_map_counts[st_slug] = lga_map_counts.get(st_slug, 0) + 1
+
     return templates.TemplateResponse(
         request,
         "local_governments.html",
@@ -781,6 +1061,9 @@ def local_governments_explorer(
             "selected_state": selected_state,
             "lgas": lgas,
             "total_lga_count": total_lga_count,
+            "map_counts": lga_map_counts,
+            "map_base_url": "/regions/",
+            "map_title": "Nigeria 774 LGAs Distribution by State & FCT",
         },
     )
 
@@ -1523,17 +1806,261 @@ def admin_run_documents(
     _: None = Depends(require_admin),
     session: Session = Depends(get_session),
 ):
+    capped = max(1, min(limit, 50))
     try:
-        rss = ingest_official_rss_documents(session, limit_per_source=max(1, min(limit, 50)))
-        recheck = recheck_due_documents(session, limit=max(1, min(limit, 50)))
-        bump_generation()
-        msg = (
-            f"Documents: rss created {rss.get('created', 0)}, updated {rss.get('version_changed', 0)}; "
-            f"rechecked {recheck.get('checked', 0)}, broken {recheck.get('broken', 0)}"
+        dispatch = enqueue_or_run(
+            run_documents_rss_and_recheck_task,
+            capped,
+            job_name="documents_rss_and_recheck",
         )
+        if dispatch["mode"] == "queued":
+            msg = f"Documents job queued (id={dispatch['job_id']})"
+        else:
+            rss = dispatch["result"]["rss"]
+            recheck = dispatch["result"]["recheck"]
+            bump_generation()
+            msg = (
+                f"Documents: rss created {rss.get('created', 0)}, updated {rss.get('version_changed', 0)}; "
+                f"rechecked {recheck.get('checked', 0)}, broken {recheck.get('broken', 0)}"
+            )
     except Exception as exc:  # noqa: BLE001
         msg = f"Documents job failed: {exc}"
     return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/jobs/deliver-alerts")
+def admin_deliver_alerts(
+    limit: int = Form(default=50),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        res = process_alert_retries(session, limit=max(1, min(limit, 200)))
+        msg = (
+            f"Alerts delivery: processed {res['processed']}, sent {res['sent']}, "
+            f"failed {res['failed']}, permanent {res['permanently_failed']}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Alerts delivery failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/jobs/index-embeddings")
+def admin_index_embeddings(
+    limit_per_kind: int = Form(default=50),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        emb_client = get_embedding_client()
+        res = index_missing_embeddings(
+            session,
+            client=emb_client,
+            limit_per_kind=max(1, min(limit_per_kind, 200)),
+        )
+        if res.get("disabled"):
+            msg = "Embeddings indexer skipped: EMBEDDINGS_URL is not configured."
+        else:
+            msg = (
+                f"Embeddings indexed: {res['indexed']}, skipped {res['skipped_existing']}, "
+                f"failed {res['failed']}"
+            )
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Embeddings indexing failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+def _parse_opt_date(raw: str) -> date | None:
+    clean = (raw or "").strip()
+    if not clean:
+        return None
+    try:
+        return date.fromisoformat(clean)
+    except ValueError:
+        return None
+
+
+@router.post("/admin/decisions/add")
+def admin_add_decision(
+    title: str = Form(...),
+    decision_kind: str = Form(default="fec_approval"),
+    announcing_authority: str = Form(default="Federal Executive Council"),
+    sector: str = Form(default="governance"),
+    implementation_status: str = Form(default="announced"),
+    decision_date: str = Form(default=""),
+    summary: str = Form(default=""),
+    source_name: str = Form(...),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    dec, created = upsert_government_decision(
+        session,
+        title=title.strip(),
+        decision_kind=decision_kind.strip(),
+        announcing_authority=announcing_authority.strip() or "Federal Executive Council",
+        sector=sector.strip() or "governance",
+        implementation_status=implementation_status.strip() or "announced",
+        decision_date=_parse_opt_date(decision_date),
+        summary=summary.strip() or None,
+        source_name=source_name.strip(),
+        source_url=source_url.strip() or None,
+    )
+    session.commit()
+    bump_generation()
+    return RedirectResponse(
+        "/admin?msg=" + quote_plus(f"Decision {'created' if created else 'updated'}: {dec.canonical_uid}"),
+        status_code=303,
+    )
+
+
+@router.post("/admin/policies/add")
+def admin_add_policy(
+    title: str = Form(...),
+    policy_kind: str = Form(default="regulatory_order"),
+    reference_code: str = Form(default=""),
+    sector: str = Form(default="finance"),
+    status_val: str = Form(default="proposed", alias="status"),
+    effective_on: str = Form(default=""),
+    what_changed: str = Form(default=""),
+    who_is_affected: str = Form(default=""),
+    why_it_matters: str = Form(default=""),
+    source_name: str = Form(...),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    pol, created = upsert_policy_regulation(
+        session,
+        title=title.strip(),
+        policy_kind=policy_kind.strip(),
+        reference_code=reference_code.strip() or None,
+        sector=sector.strip() or "general",
+        status=status_val.strip() or "proposed",
+        effective_on=_parse_opt_date(effective_on),
+        what_changed=what_changed.strip() or None,
+        who_is_affected=who_is_affected.strip() or None,
+        why_it_matters=why_it_matters.strip() or None,
+        source_name=source_name.strip(),
+        source_url=source_url.strip() or None,
+    )
+    session.commit()
+    bump_generation()
+    return RedirectResponse(
+        "/admin?msg=" + quote_plus(f"Policy {'created' if created else 'updated'}: {pol.canonical_uid}"),
+        status_code=303,
+    )
+
+
+@router.post("/admin/bills/add")
+def admin_add_bill(
+    title: str = Form(...),
+    bill_number: str = Form(default=""),
+    chamber: str = Form(default="senate"),
+    stage: str = Form(default="introduced"),
+    sector: str = Form(default="governance"),
+    introduced_on: str = Form(default=""),
+    summary: str = Form(default=""),
+    source_name: str = Form(...),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    bill, created = upsert_legislative_bill(
+        session,
+        title=title.strip(),
+        bill_number=bill_number.strip() or None,
+        chamber=chamber.strip() or "senate",
+        stage=stage.strip() or "introduced",
+        sector=sector.strip() or "governance",
+        introduced_on=_parse_opt_date(introduced_on),
+        summary=summary.strip() or None,
+        source_name=source_name.strip(),
+        source_url=source_url.strip() or None,
+    )
+    session.commit()
+    bump_generation()
+    return RedirectResponse(
+        "/admin?msg=" + quote_plus(f"Bill {'created' if created else 'updated'}: {bill.canonical_uid}"),
+        status_code=303,
+    )
+
+
+@router.post("/admin/cases/add")
+def admin_add_case(
+    title: str = Form(...),
+    suit_number: str = Form(default=""),
+    case_kind: str = Form(default="constitutional"),
+    disposition_status: str = Form(default="hearing"),
+    filed_on: str = Form(default=""),
+    is_published_judgment: str = Form(default=""),
+    parties_summary: str = Form(default=""),
+    summary: str = Form(default=""),
+    source_name: str = Form(...),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    jc, created = upsert_judicial_case(
+        session,
+        title=title.strip(),
+        suit_number=suit_number.strip() or None,
+        case_kind=case_kind.strip() or "constitutional",
+        disposition_status=disposition_status.strip() or "hearing",
+        filed_on=_parse_opt_date(filed_on),
+        is_published_judgment=is_published_judgment.strip().lower() in ("true", "1", "yes", "on"),
+        parties_summary=parties_summary.strip() or None,
+        summary=summary.strip() or None,
+        source_name=source_name.strip(),
+        source_url=source_url.strip() or None,
+    )
+    session.commit()
+    bump_generation()
+    return RedirectResponse(
+        "/admin?msg=" + quote_plus(f"Case {'created' if created else 'updated'}: {jc.canonical_uid}"),
+        status_code=303,
+    )
+
+
+@router.post("/admin/audits/add")
+def admin_add_audit(
+    title: str = Form(...),
+    oversight_body: str = Form(default="oaugf"),
+    finding_kind: str = Form(default="reported_finding"),
+    followup_status: str = Form(default="awaiting_followup"),
+    fiscal_year: str = Form(default=""),
+    amount_ngn: str = Form(default=""),
+    summary: str = Form(default=""),
+    source_name: str = Form(...),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    fy = int(fiscal_year.strip()) if fiscal_year.strip().isdigit() else None
+    amt: float | None = None
+    if amount_ngn.strip():
+        try:
+            amt = float(amount_ngn.strip())
+        except ValueError:
+            amt = None
+    aud, created = upsert_audit_finding(
+        session,
+        title=title.strip(),
+        oversight_body=oversight_body.strip() or "oaugf",
+        finding_kind=finding_kind.strip() or "reported_finding",
+        followup_status=followup_status.strip() or "awaiting_followup",
+        fiscal_year=fy,
+        amount_ngn=amt,
+        summary=summary.strip() or None,
+        source_name=source_name.strip(),
+        source_url=source_url.strip() or None,
+    )
+    session.commit()
+    bump_generation()
+    return RedirectResponse(
+        "/admin?msg=" + quote_plus(f"Audit finding {'created' if created else 'updated'}: {aud.canonical_uid}"),
+        status_code=303,
+    )
 
 
 @router.post("/admin/jobs/run-worldbank-projects")
@@ -2359,6 +2886,14 @@ def projects_hub(
     sectors = sorted({p.sector for p in all_verified if p.sector})
     administrations = sorted({p.administration_label for p in all_verified if p.administration_label})
 
+    project_map_counts: dict[str, int] = {}
+    for vp in all_verified:
+        if vp.region_id is not None and vp.region_id in reg_map:
+            reg_obj = reg_map[vp.region_id]
+            target_reg = reg_map.get(reg_obj.parent_id) if reg_obj.kind == "lga" and reg_obj.parent_id else reg_obj
+            if target_reg is not None and target_reg.kind == "state":
+                project_map_counts[target_reg.slug] = project_map_counts.get(target_reg.slug, 0) + 1
+
     return templates.TemplateResponse(
         request,
         "projects.html",
@@ -2368,6 +2903,9 @@ def projects_hub(
             "projects": projects,
             "insights": insights,
             "states": states,
+            "map_counts": project_map_counts,
+            "map_base_url": "/projects?state=",
+            "map_title": "Verified Projects & Commitments by State & FCT",
             "institutions": sorted(inst_map.values(), key=lambda i: i.name)[:200],
             "sectors": sectors,
             "commitment_kinds": list(PROJECT_COMMITMENT_KINDS),
@@ -2726,7 +3264,15 @@ def ask_page(
     limit: int = Query(default=8, ge=1, le=30),
     session: Session = Depends(get_session),
 ):
-    result = ask_gov_insights(session, q, limit=limit)
+    emb_client = get_embedding_client()
+    query_vec = emb_client.embed(q) if (emb_client is not None and q.strip()) else None
+    result = ask_gov_insights(
+        session,
+        q,
+        limit=limit,
+        query_vector=query_vec,
+        embedding_model=emb_client.model if emb_client is not None else None,
+    )
     changes = weekly_governance_changes(session, days=7)
     return templates.TemplateResponse(
         request,
@@ -2854,6 +3400,102 @@ def pro_download_report_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="gov-insights-{report_type}.pdf"'},
     )
+
+
+@router.get("/pro/watchlists", response_class=HTMLResponse)
+def pro_watchlists_page(
+    request: Request,
+    msg: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    subscriptions = list(
+        session.exec(select(AlertSubscription).order_by(AlertSubscription.id.desc()).limit(100))
+    )
+    recent_events = list(
+        session.exec(select(AlertEvent).order_by(AlertEvent.id.desc()).limit(50))
+    )
+    officials = list(
+        session.exec(
+            select(Official)
+            .where(Official.active == True, Official.publication_status == "verified")  # noqa: E712
+            .order_by(Official.name)
+            .limit(100)
+        )
+    )
+    projects = list(
+        session.exec(
+            select(GovernmentProject)
+            .where(GovernmentProject.publication_status == "verified")
+            .order_by(GovernmentProject.title)
+            .limit(100)
+        )
+    )
+    regions = list(
+        session.exec(select(AdminRegion).where(AdminRegion.kind == "state").order_by(AdminRegion.name))
+    )
+    return templates.TemplateResponse(
+        request,
+        "pro_watchlists.html",
+        {
+            "title": "Watchlists & Alert Subscriptions — Gov Insights Pro",
+            "active_nav": "pro",
+            "subscriptions": subscriptions,
+            "recent_events": recent_events,
+            "officials": officials,
+            "projects": projects,
+            "regions": regions,
+            "flash_msg": msg or None,
+        },
+    )
+
+
+@router.post("/pro/watchlists")
+def pro_watchlists_create(
+    email: str = Form(default=""),
+    webhook_url: str = Form(default=""),
+    digest_mode: str = Form(default="instant"),
+    official_id: str = Form(default=""),
+    project_id: str = Form(default=""),
+    region_id: str = Form(default=""),
+    sector: str = Form(default=""),
+    administration_label: str = Form(default=""),
+    keyword: str = Form(default=""),
+    session: Session = Depends(get_session),
+):
+    def _opt_int(raw: str) -> int | None:
+        return int(raw.strip()) if raw.strip().isdigit() else None
+
+    try:
+        subscribe_watchlist(
+            session,
+            email=email.strip() or None,
+            webhook_url=webhook_url.strip() or None,
+            official_id=_opt_int(official_id),
+            project_id=_opt_int(project_id),
+            region_id=_opt_int(region_id),
+            sector=sector.strip() or None,
+            administration_label=administration_label.strip() or None,
+            keyword=keyword.strip() or None,
+            digest_mode=digest_mode.strip() or "instant",
+        )
+        session.commit()
+        msg = "Watchlist subscription saved."
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Could not create watchlist: {exc}"
+    return RedirectResponse("/pro/watchlists?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/pro/watchlists/{sub_id}/deactivate")
+def pro_watchlists_deactivate(sub_id: int, session: Session = Depends(get_session)):
+    sub = session.get(AlertSubscription, sub_id)
+    if sub is not None:
+        sub.active = False
+        session.add(sub)
+        session.commit()
+        msg = f"Watchlist #{sub_id} deactivated."
+    else:
+        msg = "Watchlist not found."
+    return RedirectResponse("/pro/watchlists?msg=" + quote_plus(msg), status_code=303)
 
 
 @router.get("/alerts/unsubscribe/{token}", response_class=HTMLResponse)

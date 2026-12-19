@@ -5,11 +5,11 @@ import hashlib
 import logging
 import secrets
 import smtplib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlmodel import Session, select
 
 from app.config import Settings, get_settings
@@ -305,14 +305,90 @@ def _deliver_alert_event(
 
     if sent_ok and not delivery_failed:
         ev.status = "sent"
+        ev.next_retry_at = None
         sub.last_dispatched_at = ref_now
         session.add(sub)
     elif delivery_failed:
         ev.status = "failed"
-        ev.retry_count = 1
-        ev.next_retry_at = ref_now + timedelta(minutes=15 * (2 ** ev.retry_count))
+        ev.retry_count = (ev.retry_count or 0) + 1
+        ev.next_retry_at = ref_now + timedelta(minutes=15 * (2 ** min(ev.retry_count, 6)))
     session.add(ev)
     return ev.status == "sent", ev.status == "failed"
+
+
+def process_alert_retries(
+    session: Session,
+    *,
+    limit: int = 50,
+    max_retries: int = 5,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Re-attempt delivery for due failed AlertEvents and queued events with an active transport."""
+    ref_now = now or utcnow()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    else:
+        ref_now = ref_now.astimezone(timezone.utc)
+
+    settings = get_settings()
+    smtp_configured = bool((settings.smtp_host or "").strip())
+
+    failed_due = and_(
+        AlertEvent.status == "failed",
+        AlertEvent.next_retry_at.is_not(None),  # type: ignore[union-attr]
+        AlertEvent.next_retry_at <= ref_now,  # type: ignore[operator]
+    )
+    if smtp_configured:
+        queued_deliverable = AlertEvent.status == "queued"
+    else:
+        queued_deliverable = and_(
+            AlertEvent.status == "queued",
+            AlertSubscription.webhook_url.is_not(None),  # type: ignore[union-attr]
+            AlertSubscription.webhook_url != "",
+        )
+
+    rows = list(
+        session.exec(
+            select(AlertEvent, AlertSubscription)
+            .join(AlertSubscription, AlertEvent.subscription_id == AlertSubscription.id)
+            .where(
+                AlertSubscription.active == True,  # noqa: E712
+                or_(failed_due, queued_deliverable),
+            )
+            .order_by(AlertEvent.id.asc())  # type: ignore[union-attr]
+            .limit(limit)
+        )
+    )
+
+    processed = sent = failed = permanently_failed = 0
+    for ev, sub in rows:
+        processed += 1
+        was_sent, was_failed = _deliver_alert_event(
+            session,
+            sub=sub,
+            ev=ev,
+            settings=settings,
+            smtp_configured=smtp_configured,
+            ref_now=ref_now,
+        )
+        if was_sent:
+            sent += 1
+        elif was_failed:
+            if (ev.retry_count or 0) >= max_retries:
+                ev.status = "permanently_failed"
+                ev.next_retry_at = None
+                session.add(ev)
+                permanently_failed += 1
+            else:
+                failed += 1
+
+    session.commit()
+    return {
+        "processed": processed,
+        "sent": sent,
+        "failed": failed,
+        "permanently_failed": permanently_failed,
+    }
 
 
 def dispatch_alerts_for_recent_items(

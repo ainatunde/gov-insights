@@ -47,21 +47,75 @@
   </div>
 </div>
 
-{% if action_message %}
+{% if action_message is defined and action_message %}
 <div class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 shadow-xs" role="status">
   {{ action_message }}
 </div>
 {% endif %}
-{% if created_pro_key %}
+{% if created_pro_key is defined and created_pro_key %}
 <div class="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 shadow-xs" role="status">
   <p class="font-bold">Copy this one-time Gov Insights Pro key now (never stored in plain text or URLs):</p>
   <p class="mt-1 font-mono text-xs bg-white border border-amber-200 rounded px-2.5 py-1.5 select-all break-all">{{ created_pro_key }}</p>
 </div>
 {% endif %}
 
+{% set g_report = guardian_report|default({}) %}
+{% set p_moves = pending_moves|default([]) %}
+{% set p_corrs = pending_corrections|default([]) %}
+{% set src_list = sources|default([]) %}
+{% set ret_alerts = retirement_alerts|default([]) %}
+
+<!-- Wave 1-3 & Operations Jobs Panel -->
+<section class="mt-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-label="Wave 1 to 3 and Operations Jobs">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+    <div>
+      <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">Pipeline Triggers</span>
+      <h2 class="mt-1 text-base sm:text-lg font-bold tracking-tight text-slate-900">Wave 1–3 &amp; Operations Jobs</h2>
+      <p class="text-xs text-slate-600">Trigger official document ingestion, World Bank syncs, proactive project monitoring, alert retries, and semantic indexing.</p>
+    </div>
+  </div>
+  <div class="mt-4 flex flex-wrap items-center gap-2.5">
+    <form action="/admin/jobs/run-documents" method="post">
+      <button type="submit" class="rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Run Documents &amp; RSS
+      </button>
+    </form>
+    <form action="/admin/jobs/run-worldbank-projects" method="post">
+      <button type="submit" class="rounded-lg border border-emerald-700 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 transition-colors">
+        Sync World Bank Projects
+      </button>
+    </form>
+    <form action="/admin/jobs/run-worldbank-indicators" method="post">
+      <button type="submit" class="rounded-lg border border-emerald-700 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 transition-colors">
+        Sync World Bank Indicators
+      </button>
+    </form>
+    <form action="/admin/jobs/run-project-monitor" method="post">
+      <button type="submit" class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+        Run Project Monitor
+      </button>
+    </form>
+    <form action="/admin/jobs/reconcile-projects" method="post">
+      <button type="submit" class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+        Reconcile Projects
+      </button>
+    </form>
+    <form action="/admin/jobs/deliver-alerts" method="post">
+      <button type="submit" class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+        Deliver Alert Retries
+      </button>
+    </form>
+    <form action="/admin/jobs/index-embeddings" method="post">
+      <button type="submit" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors">
+        Index Embeddings
+      </button>
+    </form>
+  </div>
+</section>
+
 <!-- Guardian Integrity Report -->
 <section class="mt-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
-  {% set overall = (guardian_report.overall|default('pass')) | lower %}
+  {% set overall = (g_report.overall|default('pass')) | lower %}
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
       <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Guardian Data Integrity Checks</h2>
@@ -73,7 +127,7 @@
   </div>
 
   <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-    {% for chk in guardian_report.checks|default([]) %}
+    {% for chk in g_report.checks|default([]) %}
       {% set st = (chk.status|default('pass')) | lower %}
       <div class="rounded-xl border p-3.5 {{ 'border-emerald-200 bg-emerald-50/40' if st == 'pass' else ('border-amber-200 bg-amber-50/50' if st == 'warn' else 'border-rose-200 bg-rose-50/50') }}">
         <div class="flex items-center justify-between gap-2">
@@ -92,12 +146,12 @@
   <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
     <div class="flex items-center justify-between gap-2">
       <h2 class="text-base font-bold text-slate-900">Pending Office Moves</h2>
-      <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-800">{{ pending_moves|length }}</span>
+      <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-800">{{ p_moves|length }}</span>
     </div>
 
-    {% if pending_moves %}
+    {% if p_moves %}
     <div class="mt-4 space-y-3">
-      {% for row in pending_moves %}
+      {% for row in p_moves %}
         {% set mv = row.move %}
         {% set person = row.official %}
         {% set inst = row.institution %}
@@ -143,12 +197,12 @@
   <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
     <div class="flex items-center justify-between gap-2">
       <h2 class="text-base font-bold text-slate-900">Pending Corrections / Right-of-Reply</h2>
-      <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-800">{{ pending_corrections|length }}</span>
+      <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-800">{{ p_corrs|length }}</span>
     </div>
 
-    {% if pending_corrections %}
+    {% if p_corrs %}
     <div class="mt-4 space-y-3">
-      {% for row in pending_corrections %}
+      {% for row in p_corrs %}
         {% set corr = row.correction %}
         {% set person = row.official %}
         <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
@@ -188,7 +242,7 @@
 <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
   <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
     <h2 class="text-base font-bold text-slate-900">Source Registry Health</h2>
-    {% if sources %}
+    {% if src_list %}
     <div class="mt-3 overflow-x-auto">
       <table class="min-w-full divide-y divide-slate-200 text-xs">
         <thead class="bg-slate-50 text-left font-semibold text-slate-600">
@@ -199,7 +253,7 @@
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
-          {% for src in sources %}
+          {% for src in src_list %}
           <tr>
             <td class="px-3 py-2 font-medium text-slate-900">{{ src.name }}</td>
             <td class="px-3 py-2 uppercase text-slate-500">{{ src.source_type }}</td>
@@ -224,43 +278,436 @@
 
   <section class="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
     <h2 class="text-base font-bold text-slate-900">Recent Operational Runs &amp; Retirement Watch</h2>
-    {% if retirement_alerts %}
+    {% if ret_alerts %}
     <div class="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs">
-      <p class="font-semibold text-amber-950">{{ retirement_alerts|length }} Judicial Retirement Alert(s)</p>
+      <p class="font-semibold text-amber-950">{{ ret_alerts|length }} Judicial Retirement Alert(s)</p>
       <ul class="mt-1 space-y-1 text-amber-900">
-        {% for a in retirement_alerts[:4] %}
+        {% for a in ret_alerts[:4] %}
         <li>{{ a.official_name }} — {{ a.institution_name }} (Age {{ a.age }} / {{ a.statutory_limit }})</li>
         {% endfor %}
       </ul>
     </div>
     {% endif %}
 
-    {% if recent_runs %}
-    <ul class="mt-3 divide-y divide-slate-100 text-xs">
-      {% for run in recent_runs %}
-      <li class="py-2.5 flex items-center justify-between gap-2">
-        <div>
-          <span class="font-semibold text-slate-900">{{ run.job_name }}</span>
-          {% if run.error %}
-          <p class="text-rose-700">{{ run.error }}</p>
-          {% endif %}
-        </div>
-        <div class="text-right shrink-0">
-          <span class="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase {{ 'bg-emerald-50 text-emerald-800 border border-emerald-200' if run.status == 'success' or run.status == 'completed' else ('bg-rose-50 text-rose-800 border border-rose-200' if run.status == 'failed' else 'bg-amber-50 text-amber-800 border border-amber-200') }}">
-            {{ run.status }}
-          </span>
-          {% if run.started_at %}
-          <p class="mt-0.5 text-[10px] tabular-nums text-slate-500">{{ run.started_at.strftime('%d %b %H:%M') if run.started_at.strftime is defined else run.started_at }}</p>
-          {% endif %}
-        </div>
-      </li>
-      {% endfor %}
-    </ul>
+    {% if recent_runs is defined and recent_runs %}
+    <div class="mt-3 overflow-x-auto rounded-lg border border-slate-200">
+      <table class="min-w-full divide-y divide-slate-200 text-xs">
+        <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+          <tr>
+            <th class="px-3 py-2">Job</th>
+            <th class="px-3 py-2">Status</th>
+            <th class="px-3 py-2 text-right">Started</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100 bg-white">
+          {% for run in recent_runs %}
+          <tr>
+            <td class="px-3 py-2">
+              <span class="font-semibold text-slate-900">{{ run.job_name }}</span>
+              {% if run.error is defined and run.error %}
+              <p class="mt-0.5 text-[11px] text-rose-700">{{ run.error }}</p>
+              {% endif %}
+            </td>
+            <td class="px-3 py-2 whitespace-nowrap">
+              <span class="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase {{ 'bg-emerald-50 text-emerald-800 border border-emerald-200' if run.status in ['success', 'completed'] else ('bg-rose-50 text-rose-800 border border-rose-200' if run.status == 'failed' else 'bg-amber-50 text-amber-800 border border-amber-200') }}">
+                {{ run.status }}
+              </span>
+            </td>
+            <td class="px-3 py-2 text-right whitespace-nowrap tabular-nums text-slate-500">
+              {% if run.started_at is defined and run.started_at %}
+                {{ run.started_at.strftime('%d %b %H:%M') if run.started_at.strftime is defined else run.started_at }}
+              {% else %}
+                —
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
     {% else %}
     <p class="mt-3 text-xs text-slate-500">No operational runs logged yet.</p>
     {% endif %}
   </section>
 </div>
+
+<!-- Wave 1-3 Collapsible Editorial Quick-Add Forms -->
+<section class="mt-6 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-label="Wave 1 to 3 Editorial Quick-Add Forms">
+  <div class="pb-3 border-b border-slate-100">
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">Editorial Quick-Add</span>
+    <h2 class="mt-1 text-base sm:text-lg font-bold text-slate-900">Decisions, Policies, Bills, Cases &amp; Audits</h2>
+    <p class="text-xs text-slate-600">Expand any section below to publish a source-attributed governance record directly into institutional memory.</p>
+  </div>
+
+  <div class="mt-4 space-y-3">
+    <!-- 1. Add Executive Decision -->
+    <details class="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+      <summary class="cursor-pointer text-sm font-bold text-slate-900 hover:text-emerald-800 select-none">
+        + Add Executive Decision (FEC / NEC / Directive)
+      </summary>
+      <form action="/admin/decisions/add" method="post" class="mt-4 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="sm:col-span-2">
+            <label for="dec-title" class="block text-xs font-semibold text-slate-700 mb-1">Decision Title</label>
+            <input id="dec-title" name="title" type="text" required placeholder="e.g. FEC Approval for Lagos-Ibadan Rail Spur" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="dec-kind" class="block text-xs font-semibold text-slate-700 mb-1">Decision Kind</label>
+            <select id="dec-kind" name="decision_kind" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="fec_approval">FEC Approval</option>
+              <option value="sec_approval">SEC Approval</option>
+              <option value="nec_resolution">NEC Resolution</option>
+              <option value="presidential_directive">Presidential Directive</option>
+              <option value="executive_order">Executive Order</option>
+              <option value="legislative_resolution">Legislative Resolution</option>
+              <option value="circular">Circular</option>
+              <option value="regulatory_ruling">Regulatory Ruling</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div>
+            <label for="dec-auth" class="block text-xs font-semibold text-slate-700 mb-1">Announcing Authority</label>
+            <input id="dec-auth" name="announcing_authority" type="text" value="Federal Executive Council" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="dec-sector" class="block text-xs font-semibold text-slate-700 mb-1">Sector</label>
+            <input id="dec-sector" name="sector" type="text" value="governance" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="dec-status" class="block text-xs font-semibold text-slate-700 mb-1">Implementation Status</label>
+            <select id="dec-status" name="implementation_status" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="announced">Announced</option>
+              <option value="directive_issued">Directive Issued</option>
+              <option value="in_implementation">In Implementation</option>
+              <option value="implemented">Implemented</option>
+              <option value="amended">Amended</option>
+              <option value="suspended">Suspended</option>
+              <option value="reversed">Reversed</option>
+              <option value="status_unconfirmed">Status Unconfirmed</option>
+            </select>
+          </div>
+          <div>
+            <label for="dec-date" class="block text-xs font-semibold text-slate-700 mb-1">Decision Date</label>
+            <input id="dec-date" name="decision_date" type="date" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <div>
+          <label for="dec-summary" class="block text-xs font-semibold text-slate-700 mb-1">Summary</label>
+          <textarea id="dec-summary" name="summary" rows="2" placeholder="Key approval terms, appropriation scope, or implementing MDAs..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"></textarea>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="dec-src-name" class="block text-xs font-semibold text-slate-700 mb-1">Source Name</label>
+            <input id="dec-src-name" name="source_name" type="text" required placeholder="e.g. State House Press Release" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="dec-src-url" class="block text-xs font-semibold text-slate-700 mb-1">Source URL</label>
+            <input id="dec-src-url" name="source_url" type="url" placeholder="https://..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Publish Decision
+        </button>
+      </form>
+    </details>
+
+    <!-- 2. Add Policy / Regulation -->
+    <details class="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+      <summary class="cursor-pointer text-sm font-bold text-slate-900 hover:text-emerald-800 select-none">
+        + Add Policy / Regulatory Circular
+      </summary>
+      <form action="/admin/policies/add" method="post" class="mt-4 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="sm:col-span-2">
+            <label for="pol-title" class="block text-xs font-semibold text-slate-700 mb-1">Policy / Circular Title</label>
+            <input id="pol-title" name="title" type="text" required placeholder="e.g. CBN Revised FX Market Guidelines" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="pol-kind" class="block text-xs font-semibold text-slate-700 mb-1">Policy Kind</label>
+            <select id="pol-kind" name="policy_kind" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="monetary_circular">Monetary Circular</option>
+              <option value="regulatory_order">Regulatory Order</option>
+              <option value="national_policy">National Policy</option>
+              <option value="tax_fiscal">Tax &amp; Fiscal</option>
+              <option value="tariff_pricing">Tariff &amp; Pricing</option>
+              <option value="licensing_rule">Licensing Rule</option>
+              <option value="guideline">Guideline</option>
+              <option value="consultation">Consultation</option>
+              <option value="executive_policy">Executive Policy</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div>
+            <label for="pol-ref" class="block text-xs font-semibold text-slate-700 mb-1">Reference Code</label>
+            <input id="pol-ref" name="reference_code" type="text" placeholder="e.g. TED/FEM/PUB/01" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="pol-sector" class="block text-xs font-semibold text-slate-700 mb-1">Sector</label>
+            <input id="pol-sector" name="sector" type="text" value="finance" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="pol-status" class="block text-xs font-semibold text-slate-700 mb-1">Status</label>
+            <select id="pol-status" name="status" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="effective">Effective</option>
+              <option value="proposed">Proposed</option>
+              <option value="consultation">Consultation</option>
+              <option value="approved">Approved</option>
+              <option value="amended">Amended</option>
+              <option value="suspended">Suspended</option>
+              <option value="repealed">Repealed</option>
+              <option value="withdrawn">Withdrawn</option>
+            </select>
+          </div>
+          <div>
+            <label for="pol-eff" class="block text-xs font-semibold text-slate-700 mb-1">Effective Date</label>
+            <input id="pol-eff" name="effective_on" type="date" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="pol-changed" class="block text-xs font-semibold text-slate-700 mb-1">What Changed</label>
+            <input id="pol-changed" name="what_changed" type="text" placeholder="Concise summary of the regulatory change..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="pol-summary" class="block text-xs font-semibold text-slate-700 mb-1">Summary</label>
+            <input id="pol-summary" name="summary" type="text" placeholder="Scope and affected market participants..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="pol-src-name" class="block text-xs font-semibold text-slate-700 mb-1">Source Name</label>
+            <input id="pol-src-name" name="source_name" type="text" required placeholder="e.g. Central Bank of Nigeria" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="pol-src-url" class="block text-xs font-semibold text-slate-700 mb-1">Source URL</label>
+            <input id="pol-src-url" name="source_url" type="url" placeholder="https://..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Publish Policy
+        </button>
+      </form>
+    </details>
+
+    <!-- 3. Add Legislative Bill -->
+    <details class="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+      <summary class="cursor-pointer text-sm font-bold text-slate-900 hover:text-emerald-800 select-none">
+        + Add Legislative Bill
+      </summary>
+      <form action="/admin/bills/add" method="post" class="mt-4 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div class="sm:col-span-2">
+            <label for="bill-title" class="block text-xs font-semibold text-slate-700 mb-1">Bill Title</label>
+            <input id="bill-title" name="title" type="text" required placeholder="e.g. Nigeria Tax Administration Bill 2025" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="bill-num" class="block text-xs font-semibold text-slate-700 mb-1">Bill Number</label>
+            <input id="bill-num" name="bill_number" type="text" placeholder="e.g. SB.456" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="bill-chamber" class="block text-xs font-semibold text-slate-700 mb-1">Chamber</label>
+            <select id="bill-chamber" name="chamber" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="senate">Senate</option>
+              <option value="house_of_reps">House of Reps</option>
+              <option value="joint">Joint</option>
+              <option value="state_assembly">State Assembly</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label for="bill-stage" class="block text-xs font-semibold text-slate-700 mb-1">Legislative Stage</label>
+            <select id="bill-stage" name="stage" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="introduced">Introduced</option>
+              <option value="first_reading">First Reading</option>
+              <option value="second_reading">Second Reading</option>
+              <option value="committee">Committee</option>
+              <option value="public_hearing">Public Hearing</option>
+              <option value="third_reading">Third Reading</option>
+              <option value="passed">Passed</option>
+              <option value="assented">Assented</option>
+              <option value="withdrawn">Withdrawn</option>
+              <option value="lapsed">Lapsed</option>
+            </select>
+          </div>
+          <div>
+            <label for="bill-sector" class="block text-xs font-semibold text-slate-700 mb-1">Sector</label>
+            <input id="bill-sector" name="sector" type="text" value="governance" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="bill-date" class="block text-xs font-semibold text-slate-700 mb-1">Introduced On</label>
+            <input id="bill-date" name="introduced_on" type="date" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <div>
+          <label for="bill-summary" class="block text-xs font-semibold text-slate-700 mb-1">Summary</label>
+          <textarea id="bill-summary" name="summary" rows="2" placeholder="Bill objectives and statutory scope..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"></textarea>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="bill-src-name" class="block text-xs font-semibold text-slate-700 mb-1">Source Name</label>
+            <input id="bill-src-name" name="source_name" type="text" required placeholder="e.g. National Assembly Order Paper" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="bill-src-url" class="block text-xs font-semibold text-slate-700 mb-1">Source URL</label>
+            <input id="bill-src-url" name="source_url" type="url" placeholder="https://..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Publish Bill
+        </button>
+      </form>
+    </details>
+
+    <!-- 4. Add Judicial Case -->
+    <details class="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+      <summary class="cursor-pointer text-sm font-bold text-slate-900 hover:text-emerald-800 select-none">
+        + Add Judicial Case
+      </summary>
+      <form action="/admin/cases/add" method="post" class="mt-4 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div class="sm:col-span-2">
+            <label for="case-title" class="block text-xs font-semibold text-slate-700 mb-1">Case Title</label>
+            <input id="case-title" name="title" type="text" required placeholder="e.g. AG Federation v. AG States (LGA Autonomy)" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="case-suit" class="block text-xs font-semibold text-slate-700 mb-1">Suit Number</label>
+            <input id="case-suit" name="suit_number" type="text" placeholder="e.g. SC/CV/343/2024" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="case-kind" class="block text-xs font-semibold text-slate-700 mb-1">Case Kind</label>
+            <select id="case-kind" name="case_kind" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="constitutional">Constitutional</option>
+              <option value="electoral">Electoral</option>
+              <option value="judicial_review">Judicial Review</option>
+              <option value="public_commercial">Public Commercial</option>
+              <option value="administrative">Administrative</option>
+              <option value="regulatory">Regulatory</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div>
+            <label for="case-disp" class="block text-xs font-semibold text-slate-700 mb-1">Disposition Status</label>
+            <select id="case-disp" name="disposition_status" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="filed">Filed</option>
+              <option value="hearing">Hearing</option>
+              <option value="judgment_reserved">Judgment Reserved</option>
+              <option value="judgment_delivered">Judgment Delivered</option>
+              <option value="on_appeal">On Appeal</option>
+              <option value="final_disposition">Final Disposition</option>
+              <option value="struck_out">Struck Out</option>
+            </select>
+          </div>
+          <div>
+            <label for="case-filed" class="block text-xs font-semibold text-slate-700 mb-1">Filed On</label>
+            <input id="case-filed" name="filed_on" type="date" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div class="sm:col-span-2 flex items-center gap-2 py-2">
+            <input id="case-pub-judg" name="is_published_judgment" type="checkbox" value="true" class="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600" />
+            <label for="case-pub-judg" class="text-xs font-semibold text-slate-700">Published Judgment (separates final rulings from ongoing proceedings)</label>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="case-parties" class="block text-xs font-semibold text-slate-700 mb-1">Parties Summary</label>
+            <input id="case-parties" name="parties_summary" type="text" placeholder="Plaintiffs v. Defendants" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="case-summary" class="block text-xs font-semibold text-slate-700 mb-1">Summary</label>
+            <input id="case-summary" name="summary" type="text" placeholder="Core legal question and outcome..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="case-src-name" class="block text-xs font-semibold text-slate-700 mb-1">Source Name</label>
+            <input id="case-src-name" name="source_name" type="text" required placeholder="e.g. Supreme Court Certified True Copy" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="case-src-url" class="block text-xs font-semibold text-slate-700 mb-1">Source URL</label>
+            <input id="case-src-url" name="source_url" type="url" placeholder="https://..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Publish Judicial Case
+        </button>
+      </form>
+    </details>
+
+    <!-- 5. Add Audit Finding -->
+    <details class="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+      <summary class="cursor-pointer text-sm font-bold text-slate-900 hover:text-emerald-800 select-none">
+        + Add Audit Finding (OAuGF / PAC)
+      </summary>
+      <form action="/admin/audits/add" method="post" class="mt-4 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="sm:col-span-2">
+            <label for="audit-title" class="block text-xs font-semibold text-slate-700 mb-1">Finding Title</label>
+            <input id="audit-title" name="title" type="text" required placeholder="e.g. Unretired Advances &amp; Procurement Query" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="audit-body" class="block text-xs font-semibold text-slate-700 mb-1">Oversight Body</label>
+            <select id="audit-body" name="oversight_body" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="oaugf">OAuGF</option>
+              <option value="pac">Public Accounts Committee (PAC)</option>
+              <option value="legislative_investigation">Legislative Investigation</option>
+              <option value="regulator_enforcement">Regulator Enforcement</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div>
+            <label for="audit-kind" class="block text-xs font-semibold text-slate-700 mb-1">Finding Kind</label>
+            <select id="audit-kind" name="finding_kind" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="reported_finding">Reported Finding</option>
+              <option value="pac_recommendation">PAC Recommendation</option>
+              <option value="formal_determination">Formal Determination</option>
+              <option value="government_response">Government Response</option>
+            </select>
+          </div>
+          <div>
+            <label for="audit-followup" class="block text-xs font-semibold text-slate-700 mb-1">Follow-Up Status</label>
+            <select id="audit-followup" name="followup_status" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20">
+              <option value="awaiting_followup">Awaiting Follow-Up</option>
+              <option value="disputed">Disputed</option>
+              <option value="corrective_action_announced">Corrective Action Announced</option>
+              <option value="implemented">Implemented</option>
+              <option value="resolved">Resolved</option>
+            </select>
+          </div>
+          <div>
+            <label for="audit-fy" class="block text-xs font-semibold text-slate-700 mb-1">Fiscal Year</label>
+            <input id="audit-fy" name="fiscal_year" type="number" min="1999" max="2035" placeholder="2024" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="audit-amt" class="block text-xs font-semibold text-slate-700 mb-1">Amount (NGN)</label>
+            <input id="audit-amt" name="amount_ngn" type="number" step="any" placeholder="0" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <div>
+          <label for="audit-summary" class="block text-xs font-semibold text-slate-700 mb-1">Summary</label>
+          <textarea id="audit-summary" name="summary" rows="2" placeholder="Audit query details and PAC follow-up notes..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"></textarea>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="audit-src-name" class="block text-xs font-semibold text-slate-700 mb-1">Source Name</label>
+            <input id="audit-src-name" name="source_name" type="text" required placeholder="e.g. OAuGF Annual Report 2024" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+          <div>
+            <label for="audit-src-url" class="block text-xs font-semibold text-slate-700 mb-1">Source URL</label>
+            <input id="audit-src-url" name="source_url" type="url" placeholder="https://..." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20" />
+          </div>
+        </div>
+        <button type="submit" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Publish Audit Finding
+        </button>
+      </form>
+    </details>
+  </div>
+</section>
 
 <!-- Editorial Curation & Ingestion Tools (v2) -->
 <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">

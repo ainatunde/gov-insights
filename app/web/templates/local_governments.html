@@ -20,16 +20,20 @@
   </div>
 </div>
 
+{% set sel_zone = selected_zone|default('') %}
+{% set sel_state = selected_state|default(none) %}
+{% set lga_list = lgas|default([]) %}
+
 <!-- Zone -> State Selector -->
 <section class="mt-5 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs">
   <div>
     <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">1. Geopolitical Zone</p>
     <div class="mt-2 flex flex-wrap gap-2">
-      <a href="/local-governments" class="rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors {{ 'border-emerald-600 bg-emerald-700 text-white' if not selected_zone else 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50' }}">
+      <a href="/local-governments" class="rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors {{ 'border-emerald-600 bg-emerald-700 text-white' if not sel_zone else 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50' }}">
         All Zones
       </a>
       {% for z in zones|default([]) %}
-      <a href="/local-governments?zone={{ z.slug }}" class="rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors {{ 'border-emerald-600 bg-emerald-700 text-white' if selected_zone == z.slug else 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50' }}">
+      <a href="/local-governments?zone={{ z.slug }}" class="rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors {{ 'border-emerald-600 bg-emerald-700 text-white' if sel_zone == z.slug else 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50' }}">
         {{ z.name }}
       </a>
       {% endfor %}
@@ -41,8 +45,8 @@
     <div class="mt-2 flex flex-wrap gap-1.5">
       {% for st in states|default([]) %}
       <a
-        href="/local-governments?{% if selected_zone %}zone={{ selected_zone }}&amp;{% endif %}state={{ st.slug }}"
-        class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors {{ 'border-emerald-600 bg-emerald-50 font-semibold text-emerald-900' if selected_state and selected_state.id == st.id else 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-slate-50' }}"
+        href="/local-governments?{% if sel_zone %}zone={{ sel_zone }}&amp;{% endif %}state={{ st.slug }}"
+        class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors {{ 'border-emerald-600 bg-emerald-50 font-semibold text-emerald-900' if sel_state and sel_state.id == st.id else 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-slate-50' }}"
       >
         {{ st.name }}
       </a>
@@ -51,29 +55,33 @@
   </div>
 </section>
 
+<!-- Nigeria 36 States + FCT Coverage Map -->
+{% if map_title is not defined %}{% set map_title = 'Nigeria 36 States & FCT Regional Coverage' %}{% endif %}
+{% include "_nigeria_map.html" %}
+
 <!-- LGA Council Grid / Table -->
 <section class="mt-6">
   <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
     <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">
-      {% if selected_state %}
-        <a href="/regions/{{ selected_state.slug }}" class="hover:text-emerald-700 hover:underline transition-colors">{{ selected_state.name }}</a> Local Government Councils ({{ lgas|length }})
+      {% if sel_state %}
+        <a href="/regions/{{ sel_state.slug }}" class="hover:text-emerald-700 hover:underline transition-colors">{{ sel_state.name }}</a> Local Government Councils ({{ lga_list|length }})
       {% else %}
-        Local Government Councils ({{ lgas|length }})
+        Local Government Councils ({{ lga_list|length }})
       {% endif %}
     </h2>
     <div class="flex flex-wrap items-center gap-2">
-      {% if selected_state and selected_state.capital %}
-      <span class="text-xs text-slate-600">State Capital: <strong class="text-slate-900">{{ selected_state.capital }}</strong></span>
+      {% if sel_state and sel_state.capital %}
+      <span class="text-xs text-slate-600">State Capital: <strong class="text-slate-900">{{ sel_state.capital }}</strong></span>
       {% endif %}
-      {% if selected_state %}
-      <a href="/regions/{{ selected_state.slug }}" class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors">
+      {% if sel_state %}
+      <a href="/regions/{{ sel_state.slug }}" class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors">
         State Profile &rarr;
       </a>
       {% endif %}
     </div>
   </div>
 
-  {% if lgas %}
+  {% if lga_list %}
   <div class="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
     <div class="hidden md:block overflow-x-auto">
       <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
@@ -87,7 +95,7 @@
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
-          {% for row in lgas %}
+          {% for row in lga_list %}
             {% set reg = row.region %}
             {% set inst = row.institution %}
             <tr class="hover:bg-slate-50/70">
@@ -148,7 +156,7 @@
 
     <!-- Mobile Card View -->
     <div class="md:hidden divide-y divide-slate-100">
-      {% for row in lgas %}
+      {% for row in lga_list %}
         {% set reg = row.region %}
         {% set inst = row.institution %}
         <div class="p-4">

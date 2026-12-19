@@ -1,0 +1,242 @@
+{% extends "base.html" %}
+{% set active_nav = active_nav|default('') %}
+
+{% block title %}{% if q|default('') %}Search: {{ q }}{% else %}Unified Civic &amp; Governance Search{% endif %}{% endblock %}
+
+{% block content %}
+{% set sel_q = q|default('') or '' %}
+{% set sel_tab = (selected_tab|default('all') or 'all') | lower %}
+{% set results_map = results if (results is defined and results is mapping) else {} %}
+{% set counts_map = counts if (counts is defined and counts is mapping) else {} %}
+
+{% set categories = [
+  ('officials', 'Officials'),
+  ('institutions', 'Institutions'),
+  ('projects', 'Projects'),
+  ('decisions', 'Decisions'),
+  ('policies', 'Policies'),
+  ('documents', 'Documents'),
+  ('bills', 'Bills'),
+  ('cases', 'Cases'),
+  ('audits', 'Audits'),
+  ('diplomacy', 'Diplomacy'),
+  ('regions', 'Regions')
+] %}
+
+{% set ns_tot = namespace(sum=0) %}
+{% for key, _label in categories %}
+  {% set cat_items = results_map.get(key, []) or [] %}
+  {% set cat_cnt = (counts_map.get(key, cat_items|length) or 0) | int %}
+  {% set ns_tot.sum = ns_tot.sum + cat_cnt %}
+{% endfor %}
+{% set total_count = (counts_map.get('total', ns_tot.sum) or 0) | int %}
+
+<!-- Hero Search Header -->
+<section class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs">
+  <div class="max-w-3xl">
+    <span class="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
+      <span class="h-2 w-2 rounded-full bg-emerald-600"></span>
+      Unified Civic &amp; Institutional Memory Search
+    </span>
+    <h1 class="mt-3 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+      Search across Nigerian officials, institutions, projects, decisions, laws &amp; regions
+    </h1>
+    <p class="mt-1.5 text-sm text-slate-600">
+      Query verified officeholders, ministries, infrastructure commitments, FEC approvals, CBN/NERC circulars, public documents, bills, court cases, audits, diplomacy, and 36 states + FCT + 774 LGAs.
+    </p>
+
+    <form action="/search" method="get" class="mt-5 flex flex-col sm:flex-row gap-2.5">
+      <label for="unified-search-input" class="sr-only">Search Nigeria Gov Insights</label>
+      <div class="relative flex-1">
+        <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-400">
+          <svg class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z" clip-rule="evenodd" />
+          </svg>
+        </span>
+        <input
+          id="unified-search-input"
+          name="q"
+          type="search"
+          value="{{ sel_q }}"
+          placeholder="Search officials, ministries, projects, circulars, bills, states, or LGAs..."
+          class="w-full rounded-xl border border-slate-300 bg-slate-50 py-3 pl-11 pr-4 text-sm sm:text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        />
+      </div>
+      <button
+        type="submit"
+        class="inline-flex items-center justify-center rounded-xl bg-emerald-700 px-5 py-3 text-sm font-semibold text-white shadow-xs hover:bg-emerald-800 transition-colors"
+      >
+        Search
+      </button>
+    </form>
+
+    {% if sel_q %}
+    <div class="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+      <span>Showing <strong class="tabular-nums text-slate-900">{{ total_count }}</strong> result{{ '' if total_count == 1 else 's' }} for</span>
+      <span class="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800">"{{ sel_q }}"</span>
+      <a href="/search" class="text-slate-500 hover:text-emerald-700 underline underline-offset-2">Clear search</a>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+<!-- Horizontal Category Tab Pills -->
+<nav class="mt-6 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1" aria-label="Search category tabs">
+  <a
+    href="/search?q={{ sel_q | urlencode }}&amp;tab=all"
+    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors {{ 'border-emerald-700 bg-emerald-700 text-white shadow-xs' if sel_tab == 'all' else 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:text-emerald-800' }}"
+  >
+    <span>All</span>
+    <span class="rounded-full px-1.5 py-0.5 text-[10px] tabular-nums {{ 'bg-emerald-800 text-emerald-50' if sel_tab == 'all' else 'bg-slate-100 text-slate-600' }}">{{ total_count }}</span>
+  </a>
+  {% for key, label in categories %}
+    {% set cat_items = results_map.get(key, []) or [] %}
+    {% set cat_cnt = (counts_map.get(key, cat_items|length) or 0) | int %}
+    {% if cat_cnt > 0 or sel_tab == key or not sel_q %}
+    <a
+      href="/search?q={{ sel_q | urlencode }}&amp;tab={{ key }}"
+      class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors {{ 'border-emerald-700 bg-emerald-700 text-white shadow-xs' if sel_tab == key else 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:text-emerald-800' }}"
+    >
+      <span>{{ label }}</span>
+      <span class="rounded-full px-1.5 py-0.5 text-[10px] tabular-nums {{ 'bg-emerald-800 text-emerald-50' if sel_tab == key else 'bg-slate-100 text-slate-600' }}">{{ cat_cnt }}</span>
+    </a>
+    {% endif %}
+  {% endfor %}
+</nav>
+
+<!-- Search Results -->
+<div class="mt-6 space-y-6">
+  {% set ns_shown = namespace(sections=0) %}
+  {% for key, label in categories %}
+    {% if sel_tab == 'all' or sel_tab == key %}
+      {% set items = results_map.get(key, []) or [] %}
+      {% if items %}
+        {% set ns_shown.sections = ns_shown.sections + 1 %}
+        <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="{{ label }} search results">
+          <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">{{ label }}</h2>
+            <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+              {{ items|length }} match{{ '' if items|length == 1 else 'es' }}
+            </span>
+          </div>
+
+          <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {% for item in items %}
+              {% if key == 'officials' %}
+                {% set href = '/officials/' ~ (item.slug|default('')) %}
+                {% set card_title = item.name|default('Official') %}
+                {% set badge = (item.party_slug|default('') or 'Official') | upper %}
+                {% set meta_text = item.honorifics|default('') or 'Public Official' %}
+                {% set desc = item.summary|default('') %}
+              {% elif key == 'institutions' %}
+                {% set href = '/institutions/' ~ (item.slug|default('')) %}
+                {% set card_title = item.name|default('Institution') %}
+                {% set badge = (item.kind|default('institution')) | replace('_', ' ') | title %}
+                {% set meta_text = item.website|default('') %}
+                {% set desc = item.description|default('') %}
+              {% elif key == 'projects' %}
+                {% set href = '/projects/' ~ (item.slug|default('')) %}
+                {% set card_title = item.title|default('Project') %}
+                {% set badge = (item.status|default('announced')) | replace('_', ' ') | title %}
+                {% set meta_text = ((item.canonical_uid|default('') ~ ' · ') if (item.canonical_uid is defined and item.canonical_uid) else '') ~ ((item.sector|default('infrastructure')) | replace('_', ' ') | title) %}
+                {% set desc = item.summary|default('') %}
+              {% elif key == 'decisions' %}
+                {% set href = '/decisions/' ~ (item.slug|default('')) %}
+                {% set card_title = item.title|default('Decision') %}
+                {% set badge = (item.implementation_status|default('announced')) | replace('_', ' ') | title %}
+                {% set meta_text = item.announcing_authority|default('Executive Council') %}
+                {% set desc = item.summary|default('') %}
+              {% elif key == 'policies' %}
+                {% set href = '/policies/' ~ (item.slug|default('')) %}
+                {% set card_title = item.title|default('Policy') %}
+                {% set badge = (item.status|default('effective')) | replace('_', ' ') | title %}
+                {% set meta_text = ((item.reference_code|default('') ~ ' · ') if (item.reference_code is defined and item.reference_code) else '') ~ ((item.policy_kind|default('regulatory_order')) | replace('_', ' ') | title) %}
+                {% set desc = item.summary|default('') or item.what_changed|default('') %}
+              {% elif key == 'documents' %}
+                {% set href = '/documents/' ~ (item.slug|default('')) %}
+                {% set card_title = item.title|default('Document') %}
+                {% set badge = (item.doc_kind|default('document')) | replace('_', ' ') | title %}
+                {% set meta_text = item.canonical_uid|default('') or (item.status|default('active') | title) %}
+                {% set desc = item.summary|default('') %}
+              {% elif key == 'bills' %}
+                {% set bill_q = item.bill_number|default('') or item.title|default('') or sel_q %}
+                {% set href = '/legislature?q=' ~ (bill_q | urlencode) %}
+                {% set card_title = item.title|default('Legislative Bill') %}
+                {% set badge = (item.stage|default('introduced')) | replace('_', ' ') | title %}
+                {% set meta_text = ((item.bill_number|default('') ~ ' · ') if (item.bill_number is defined and item.bill_number) else '') ~ ((item.chamber|default('senate')) | replace('_', ' ') | title) %}
+                {% set desc = item.summary|default('') %}
+              {% elif key == 'cases' %}
+                {% set href = '/judiciary' %}
+                {% set card_title = item.title|default('Judicial Case') %}
+                {% set badge = (item.disposition_status|default('hearing')) | replace('_', ' ') | title %}
+                {% set meta_text = ((item.suit_number|default('') ~ ' · ') if (item.suit_number is defined and item.suit_number) else '') ~ ((item.case_kind|default('constitutional')) | replace('_', ' ') | title) %}
+                {% set desc = item.summary|default('') or item.parties_summary|default('') %}
+              {% elif key == 'audits' %}
+                {% set audit_q = item.title|default('') or sel_q %}
+                {% set href = '/legislature?q=' ~ (audit_q | urlencode) %}
+                {% set card_title = item.title|default('Audit Finding') %}
+                {% set badge = (item.followup_status|default('awaiting_followup')) | replace('_', ' ') | title %}
+                {% set meta_text = (item.oversight_body|default('oaugf')) | upper %}
+                {% set desc = item.summary|default('') %}
+              {% elif key == 'diplomacy' %}
+                {% set dip_q = item.title|default('') or sel_q %}
+                {% set href = '/diplomacy?q=' ~ (dip_q | urlencode) %}
+                {% set card_title = item.title|default('Diplomatic Engagement') %}
+                {% set badge = (item.engagement_kind|default('bilateral_agreement')) | replace('_', ' ') | title %}
+                {% set meta_text = item.partner_country_code|default('') or 'Nigeria Foreign Affairs' %}
+                {% set desc = item.summary|default('') %}
+              {% else %}
+                {% set href = '/regions/' ~ (item.slug|default('')) %}
+                {% set card_title = item.name|default('Region') %}
+                {% set badge = (item.kind|default('state')) | upper %}
+                {% set meta_text = ('Capital: ' ~ item.capital) if (item.capital is defined and item.capital) else (item.code|default('Nigeria')) %}
+                {% set desc = '' %}
+              {% endif %}
+
+              <a href="{{ href }}" class="group block rounded-xl border border-slate-200 bg-slate-50/50 p-4 hover:border-emerald-300 hover:bg-white transition-colors">
+                <div class="flex items-start justify-between gap-2">
+                  <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                    {{ badge }}
+                  </span>
+                  <span class="text-xs font-semibold text-emerald-700 opacity-80 group-hover:opacity-100">Open &rarr;</span>
+                </div>
+                <h3 class="mt-2 text-sm sm:text-base font-bold leading-snug text-slate-900 group-hover:text-emerald-800">
+                  {{ card_title }}
+                </h3>
+                {% if meta_text %}
+                <p class="mt-0.5 text-xs font-medium text-slate-500 truncate">{{ meta_text }}</p>
+                {% endif %}
+                {% if desc %}
+                <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-600">{{ desc }}</p>
+                {% endif %}
+              </a>
+            {% endfor %}
+          </div>
+        </section>
+      {% endif %}
+    {% endif %}
+  {% endfor %}
+
+  {% if ns_shown.sections == 0 %}
+  <div class="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center shadow-xs">
+    {% if sel_q %}
+      <p class="text-base font-bold text-slate-900">No matches found for "{{ sel_q }}"{% if sel_tab != 'all' %} in {{ sel_tab | title }}{% endif %}.</p>
+      <p class="mt-1 text-sm text-slate-600">Try a broader keyword, an official's surname, a state name (e.g. Lagos, Kano, Rivers), or switch back to All categories.</p>
+      <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
+        {% if sel_tab != 'all' %}
+        <a href="/search?q={{ sel_q | urlencode }}&amp;tab=all" class="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Search All Categories
+        </a>
+        {% endif %}
+        <a href="/search" class="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors">
+          Reset Search
+        </a>
+      </div>
+    {% else %}
+      <p class="text-base font-bold text-slate-900">Enter a search term above to explore the registry.</p>
+      <p class="mt-1 text-sm text-slate-600">Try searching for <a href="/search?q=Lagos" class="font-semibold text-emerald-700 hover:underline">Lagos</a>, <a href="/search?q=CBN" class="font-semibold text-emerald-700 hover:underline">CBN</a>, <a href="/search?q=rail" class="font-semibold text-emerald-700 hover:underline">rail</a>, or <a href="/search?q=Supreme+Court" class="font-semibold text-emerald-700 hover:underline">Supreme Court</a>.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

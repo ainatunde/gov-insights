@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from enum import Enum
 
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import Column, ForeignKey, Integer, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -873,7 +873,15 @@ class BudgetAllocation(SQLModel, table=True):
     stage: str = Field(default="approved", index=True)
     institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
     region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
-    project_id: int | None = Field(default=None, foreign_key="governmentproject.id", index=True)
+    project_id: int | None = Field(
+        default=None,
+        sa_column=Column(
+            Integer,
+            ForeignKey("governmentproject.id", name="fk_budgetallocation_project_id", use_alter=True),
+            nullable=True,
+            index=True,
+        ),
+    )
     document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
     sector: str = Field(default="general", index=True)
     budget_code: str | None = Field(default=None, index=True)
@@ -894,8 +902,24 @@ class ProcurementAward(SQLModel, table=True):
     title: str = Field(index=True)
     institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
     contractor_institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
-    budget_allocation_id: int | None = Field(default=None, foreign_key="budgetallocation.id", index=True)
-    project_id: int | None = Field(default=None, foreign_key="governmentproject.id", index=True)
+    budget_allocation_id: int | None = Field(
+        default=None,
+        sa_column=Column(
+            Integer,
+            ForeignKey("budgetallocation.id", name="fk_procurementaward_budget_allocation_id", use_alter=True),
+            nullable=True,
+            index=True,
+        ),
+    )
+    project_id: int | None = Field(
+        default=None,
+        sa_column=Column(
+            Integer,
+            ForeignKey("governmentproject.id", name="fk_procurementaward_project_id", use_alter=True),
+            nullable=True,
+            index=True,
+        ),
+    )
     document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
     region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
     approving_official_id: int | None = Field(default=None, foreign_key="official.id", index=True)

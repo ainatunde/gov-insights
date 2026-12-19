@@ -11,6 +11,8 @@ from sqlmodel import Session, select
 
 from app.alerts.service import subscribe_watchlist, unsubscribe_by_token
 from app.analytics.coverage import national_coverage_report
+from app.config import get_settings
+from app.documents.service import source_health_summary
 from app.analytics.finance import (
     electoral_history_summary,
     follow_the_money_chain,
@@ -22,7 +24,6 @@ from app.analytics.velocity import trending_officials
 from app.auth.entitlements import Feature, features_for, require_entitlement, resolve_plan_tier
 from app.net.safe_url import UnsafeUrlError
 from app.database import get_session
-from app.documents.service import source_health_summary
 from app.governance.specialized import (
     diplomatic_country_profiles,
     regional_indicators_comparison,
@@ -44,6 +45,7 @@ from app.models import (
     POLICY_STATUSES,
     ActivityEvent,
     AdminRegion,
+    AlertEvent,
     AuditFinding,
     BudgetAllocation,
     CuratedItem,
@@ -61,6 +63,7 @@ from app.models import (
     LegislativeBill,
     OfficeMove,
     Official,
+    OperationalRun,
     PartyMembership,
     PolicyRegulation,
     Position,
@@ -413,11 +416,109 @@ def api_search(q: str = Query(..., min_length=1), session: Session = Depends(get
             .limit(15)
         )
     )
+    decisions = list(
+        session.exec(
+            select(GovernmentDecision)
+            .where(
+                GovernmentDecision.publication_status == "verified",
+                (GovernmentDecision.title.ilike(like) | GovernmentDecision.summary.ilike(like)),
+            )
+            .limit(15)
+        )
+    )
+    policies = list(
+        session.exec(
+            select(PolicyRegulation)
+            .where(
+                PolicyRegulation.publication_status == "verified",
+                (
+                    PolicyRegulation.title.ilike(like)
+                    | PolicyRegulation.what_changed.ilike(like)
+                    | PolicyRegulation.reference_code.ilike(like)
+                ),
+            )
+            .limit(15)
+        )
+    )
+    documents = list(
+        session.exec(
+            select(PublicDocument)
+            .where(
+                PublicDocument.publication_status == "verified",
+                (PublicDocument.title.ilike(like) | PublicDocument.summary.ilike(like)),
+            )
+            .limit(15)
+        )
+    )
+    bills = list(
+        session.exec(
+            select(LegislativeBill)
+            .where(
+                LegislativeBill.publication_status == "verified",
+                (LegislativeBill.title.ilike(like) | LegislativeBill.bill_number.ilike(like)),
+            )
+            .limit(15)
+        )
+    )
+    cases = list(
+        session.exec(
+            select(JudicialCase)
+            .where(
+                JudicialCase.publication_status == "verified",
+                (JudicialCase.title.ilike(like) | JudicialCase.suit_number.ilike(like)),
+            )
+            .limit(15)
+        )
+    )
+    audits = list(
+        session.exec(
+            select(AuditFinding)
+            .where(
+                AuditFinding.publication_status == "verified",
+                (AuditFinding.title.ilike(like) | AuditFinding.summary.ilike(like)),
+            )
+            .limit(15)
+        )
+    )
+    diplomacy = list(
+        session.exec(
+            select(DiplomaticEngagement)
+            .where(
+                DiplomaticEngagement.publication_status == "verified",
+                (
+                    DiplomaticEngagement.title.ilike(like)
+                    | DiplomaticEngagement.partner_country_code.ilike(like)
+                ),
+            )
+            .limit(15)
+        )
+    )
     counts = {
         "officials": session.exec(select(func.count(Official.id))).one(),
         "institutions": session.exec(select(func.count(Institution.id))).one(),
         "projects": session.exec(
             select(func.count(GovernmentProject.id)).where(GovernmentProject.publication_status == "verified")
+        ).one(),
+        "decisions": session.exec(
+            select(func.count(GovernmentDecision.id)).where(GovernmentDecision.publication_status == "verified")
+        ).one(),
+        "policies": session.exec(
+            select(func.count(PolicyRegulation.id)).where(PolicyRegulation.publication_status == "verified")
+        ).one(),
+        "documents": session.exec(
+            select(func.count(PublicDocument.id)).where(PublicDocument.publication_status == "verified")
+        ).one(),
+        "bills": session.exec(
+            select(func.count(LegislativeBill.id)).where(LegislativeBill.publication_status == "verified")
+        ).one(),
+        "cases": session.exec(
+            select(func.count(JudicialCase.id)).where(JudicialCase.publication_status == "verified")
+        ).one(),
+        "audits": session.exec(
+            select(func.count(AuditFinding.id)).where(AuditFinding.publication_status == "verified")
+        ).one(),
+        "diplomacy": session.exec(
+            select(func.count(DiplomaticEngagement.id)).where(DiplomaticEngagement.publication_status == "verified")
         ).one(),
     }
     return {
@@ -425,7 +526,61 @@ def api_search(q: str = Query(..., min_length=1), session: Session = Depends(get
         "institutions": [i.model_dump() for i in institutions],
         "regions": [r.model_dump() for r in regions],
         "projects": [p.model_dump(mode="json") for p in projects],
+        "decisions": [d.model_dump(mode="json") for d in decisions],
+        "policies": [p.model_dump(mode="json") for p in policies],
+        "documents": [d.model_dump(mode="json") for d in documents],
+        "bills": [b.model_dump(mode="json") for b in bills],
+        "cases": [c.model_dump(mode="json") for c in cases],
+        "audits": [a.model_dump(mode="json") for a in audits],
+        "diplomacy": [d.model_dump(mode="json") for d in diplomacy],
         "totals": counts,
+    }
+
+
+@router.get("/metrics")
+def api_metrics(session: Session = Depends(get_session)):
+    settings = get_settings()
+    guardian = run_all_checks(session)
+    alert_counts = {
+        st: session.exec(select(func.count(AlertEvent.id)).where(AlertEvent.status == st)).one()
+        for st in ("queued", "sent", "failed", "permanently_failed")
+    }
+    recent_runs = [
+        {
+            "id": r.id,
+            "job_name": r.job_name,
+            "status": r.status,
+            "started_at": r.started_at.isoformat() if r.started_at else None,
+            "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            "error": r.error,
+        }
+        for r in session.exec(select(OperationalRun).order_by(OperationalRun.id.desc()).limit(10))
+    ]
+    return {
+        "counts": {
+            "officials": session.exec(select(func.count(Official.id))).one(),
+            "institutions": session.exec(select(func.count(Institution.id))).one(),
+            "regions": session.exec(select(func.count(AdminRegion.id))).one(),
+            "projects": session.exec(select(func.count(GovernmentProject.id))).one(),
+            "decisions": session.exec(select(func.count(GovernmentDecision.id))).one(),
+            "policies": session.exec(select(func.count(PolicyRegulation.id))).one(),
+            "documents": session.exec(select(func.count(PublicDocument.id))).one(),
+            "bills": session.exec(select(func.count(LegislativeBill.id))).one(),
+            "cases": session.exec(select(func.count(JudicialCase.id))).one(),
+            "audits": session.exec(select(func.count(AuditFinding.id))).one(),
+            "diplomacy": session.exec(select(func.count(DiplomaticEngagement.id))).one(),
+            "reports": session.exec(select(func.count(GeneratedReport.id))).one(),
+        },
+        "guardian_overall": guardian["overall"],
+        "guardian_checks_count": len(guardian["checks"]),
+        "source_health": source_health_summary(session),
+        "alerts": alert_counts,
+        "recent_runs": recent_runs,
+        "runtime": {
+            "use_task_queue": bool(settings.use_task_queue),
+            "embeddings_enabled": bool((settings.embeddings_url or "").strip()),
+            "smtp_enabled": bool((settings.smtp_host or "").strip()),
+        },
     }
 
 
