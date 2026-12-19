@@ -29,6 +29,8 @@
   <style>
     .shadow-xs { box-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.04); }
     .tabular-nums { font-variant-numeric: tabular-nums; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
   </style>
 </head>
 <body class="min-h-screen bg-slate-50 text-slate-900 antialiased flex flex-col">
@@ -80,7 +82,7 @@
               name="q"
               type="search"
               value="{{ q|default('') }}"
-              placeholder="Search officials..."
+              placeholder="Search..."
               class="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
             />
           </div>
@@ -88,7 +90,7 @@
       </div>
 
       <!-- Tablet / Secondary Horizontal Links -->
-      <div class="flex lg:hidden items-center gap-1 overflow-x-auto pb-2.5 pt-0.5 text-xs font-medium border-t border-slate-100">
+      <div class="no-scrollbar flex lg:hidden items-center gap-1 overflow-x-auto pb-2.5 pt-0.5 text-xs font-medium border-t border-slate-100">
         <a href="/ask" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'ask' else 'text-slate-600 hover:bg-slate-100' }}">Ask</a>
         <a href="/finance" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'finance' else 'text-slate-600 hover:bg-slate-100' }}">Finance</a>
         <a href="/institutions" class="shrink-0 rounded-md px-2.5 py-1 {{ 'bg-emerald-50 text-emerald-800' if nav == 'institutions' else 'text-slate-600 hover:bg-slate-100' }}">Institutions</a>

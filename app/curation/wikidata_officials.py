@@ -191,7 +191,7 @@ def resolve_qids(qids: set[str], *, client: httpx.Client | None = None) -> dict[
     if own_client:
         client = httpx.Client(
             timeout=30.0,
-            headers={"User-Agent": "gov-insights/0.1 (+wikidata-sync)"},
+            headers={"User-Agent": "gov-insights/0.1 (https://github.com/ainatunde/gov-insights; ops@gov-insights.ng)"},
             follow_redirects=True,
         )
 
@@ -880,7 +880,7 @@ def sync_wikidata_batch(
     if own_client:
         client = httpx.Client(
             timeout=30.0,
-            headers={"User-Agent": "gov-insights/0.1 (+wikidata-sync)"},
+            headers={"User-Agent": "gov-insights/0.1 (https://github.com/ainatunde/gov-insights; ops@gov-insights.ng)"},
             follow_redirects=True,
         )
     summary: dict[str, Any] = {"status": "ok", "qids": 0, "upserted": 0, "errors": []}
