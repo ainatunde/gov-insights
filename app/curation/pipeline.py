@@ -9,7 +9,10 @@ from typing import Any
 
 from sqlmodel import Session
 
-from app.alerts.service import dispatch_alerts_for_recent_items
+from app.alerts.service import (
+    dispatch_alerts_for_recent_items,
+    dispatch_project_event_alerts,
+)
 from app.curation.career_news import process_curated_moves
 from app.curation.civic_activities import extract_civic_activities_from_items
 from app.curation.enrichment_queue import discover_enrichment_gaps, process_enrichment_queue
@@ -75,6 +78,7 @@ def run_all_curation(
             ("seat_statuses_reconcile", lambda: reconcile_seat_statuses(session)),
             ("relationships_reconcile", lambda: reconcile_relationships(session)),
             ("alerts_dispatch", lambda: dispatch_alerts_for_recent_items(session)),
+            ("project_alerts_dispatch", lambda: dispatch_project_event_alerts(session)),
         ]
     )
     if include_enrichment:

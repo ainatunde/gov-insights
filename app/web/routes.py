@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from app.alerts.service import subscribe_official, unsubscribe_by_token
+from app.alerts.service import subscribe_official, subscribe_watchlist, unsubscribe_by_token
 from app.analytics.coverage import national_coverage_report
 from app.analytics.finance import public_finance_summary, region_intelligence_profile
 from app.analytics.intelligence import ask_gov_insights, weekly_governance_changes
@@ -42,7 +42,7 @@ from app.curation.public_finance import (
 )
 from app.curation.wikidata_officials import sync_wikidata_batch
 from app.database import get_session
-from app.guardian.checks import run_all_checks
+from app.guardian.checks import reconcile_project_guardian_issues, run_all_checks
 from app.media.store import file_for
 from app.models import (
     ORG_TYPES,
@@ -65,7 +65,14 @@ from app.models import (
     PartyMembership,
     Position,
     ProcurementAward,
+    ProjectMonitoringRun,
+    ProjectOfficialAttribution,
+    ProjectOrganizationRole,
+    ProjectRelation,
+    ProjectStatusEvent,
     ProInquiry,
+    PROJECT_COMMITMENT_KINDS,
+    PROJECT_STATUSES,
     Source,
     SubscriberKey,
     utcnow,
@@ -75,6 +82,9 @@ from app.people.moves import MoveError, approve_move, reject_move
 from app.people.normalize import normalize_name, official_slug, strip_honorifics
 from app.people.succession import predecessors_and_successors, reconcile_seat_statuses, seat_coverage_summary, seat_timeline, vacant_seats
 from app.people.temporal import current_clause, judicial_retirement_alerts, reconcile as reconcile_temporal
+from app.projects.insights import projects_intelligence_insights
+from app.projects.monitor import discover_project_monitoring_tasks, run_project_followup_batch
+from app.projects.registry import project_financial_breakdown
 from app.relationships.graph import ego_network, find_paths, shared_connections
 from app.relationships.inference import reconcile_relationships, relation_key
 from app.reports.generator import (
@@ -112,6 +122,13 @@ INSTITUTION_KIND_CHOICES = [
     ("state_government", "State Governments"),
     ("local_government", "Local Government Councils"),
     ("agency", "Agencies & Commissions"),
+    ("company", "Companies & Contractors"),
+    ("dfi", "Development Finance Institutions"),
+    ("foreign_government", "Foreign Governments"),
+    ("sovereign_fund", "Sovereign Wealth Funds"),
+    ("consortium", "Consortia & Joint Ventures"),
+    ("international_body", "International Organisations"),
+    ("ngo", "NGOs & Civil Society"),
     ("political_party", "Political Parties"),
     ("law_school", "Nigerian Law School"),
     ("university", "Universities"),
@@ -407,6 +424,32 @@ def official_detail(
     }
 
     og_desc = official.summary or f"Source-attributed profile, career history, and relationships for {official.name}."
+    attr_rows = list(
+        session.exec(
+            select(ProjectOfficialAttribution)
+            .where(ProjectOfficialAttribution.official_id == official.id)
+            .order_by(ProjectOfficialAttribution.event_date.desc(), ProjectOfficialAttribution.id.desc())
+        )
+    )
+    proj_ids = [a.project_id for a in attr_rows]
+    proj_map = (
+        {
+            p.id: p
+            for p in session.exec(
+                select(GovernmentProject).where(
+                    GovernmentProject.id.in_(proj_ids),
+                    GovernmentProject.publication_status == "verified",
+                )
+            )
+        }
+        if proj_ids
+        else {}
+    )
+    project_attributions = [
+        {"attr": a, "project": proj_map[a.project_id]}
+        for a in attr_rows
+        if a.project_id in proj_map
+    ]
     return templates.TemplateResponse(
         request,
         "official_detail.html",
@@ -425,6 +468,7 @@ def official_detail(
             "educations": educations,
             "party_history": party_history,
             "activities": activities,
+            "project_attributions": project_attributions,
             "network": network,
             "max_hops": hops,
             "news_items": news_items,
@@ -713,6 +757,60 @@ def institution_detail(request: Request, slug: str, session: Session = Depends(g
     )
     recent_moves = [{"move": m, "official": officials.get(m.official_id)} for m in moves_raw]
 
+    org_role_rows = list(
+        session.exec(select(ProjectOrganizationRole).where(ProjectOrganizationRole.institution_id == inst.id))
+    )
+    direct_projs = list(
+        session.exec(
+            select(GovernmentProject).where(
+                GovernmentProject.institution_id == inst.id,
+                GovernmentProject.publication_status == "verified",
+            )
+        )
+    )
+    role_proj_ids = [r.project_id for r in org_role_rows]
+    role_proj_map = (
+        {
+            p.id: p
+            for p in session.exec(
+                select(GovernmentProject).where(
+                    GovernmentProject.id.in_(role_proj_ids),
+                    GovernmentProject.publication_status == "verified",
+                )
+            )
+        }
+        if role_proj_ids
+        else {}
+    )
+    seen_pids: set[int] = set()
+    org_projects: list[dict] = []
+    for r in org_role_rows:
+        proj = role_proj_map.get(r.project_id)
+        if proj and proj.id is not None:
+            seen_pids.add(proj.id)
+            org_projects.append({"role": r.role, "is_binding_contract": r.is_binding_contract, "project": proj})
+    for proj in direct_projs:
+        if proj.id is not None and proj.id not in seen_pids:
+            org_projects.append({"role": "implementing_authority", "is_binding_contract": False, "project": proj})
+
+    org_awards = list(
+        session.exec(
+            select(ProcurementAward)
+            .where(
+                (ProcurementAward.institution_id == inst.id)
+                | ProcurementAward.contractor_name.ilike(f"%{inst.name}%")
+            )
+            .order_by(ProcurementAward.amount_ngn.desc())
+            .limit(20)
+        )
+    )
+    org_financial_totals = {
+        "total_projects": len(org_projects),
+        "binding_contracts": sum(1 for row in org_projects if row["is_binding_contract"]),
+        "mou_partnerships": sum(1 for row in org_projects if row["role"] == "mou_partner" or not row["is_binding_contract"]),
+        "total_awards_ngn": round(sum(float(a.amount_ngn or 0.0) for a in org_awards), 2),
+    }
+
     return templates.TemplateResponse(
         request,
         "institution_detail.html",
@@ -725,6 +823,9 @@ def institution_detail(request: Request, slug: str, session: Session = Depends(g
             "past_positions": past_positions,
             "alumni": alumni,
             "recent_moves": recent_moves,
+            "org_projects": org_projects,
+            "org_awards": org_awards,
+            "org_financial_totals": org_financial_totals,
         },
     )
 
@@ -1265,6 +1366,40 @@ def admin_run_enrichment(
     return RedirectResponse("/admin/coverage?msg=" + quote_plus(msg), status_code=303)
 
 
+@router.post("/admin/jobs/run-project-monitor")
+def admin_run_project_monitor(
+    limit: int = Form(default=15),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        disc = discover_project_monitoring_tasks(session, limit=50)
+        proc = run_project_followup_batch(session, limit=max(1, min(limit, 50)))
+        bump_generation()
+        msg = (
+            f"Project monitor: queued {disc.get('created', 0)}, "
+            f"monitored {proc.get('monitored', 0)}, "
+            f"material {proc.get('material_changes', 0)}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Project monitor failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/jobs/reconcile-projects")
+def admin_reconcile_projects(
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        summary = reconcile_project_guardian_issues(session)
+        bump_generation()
+        msg = f"Projects reconciled: {json.dumps(summary)}"
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Project reconciliation failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
 @router.post("/admin/import/inec")
 def admin_import_inec(
     csv_text: str = Form(...),
@@ -1427,6 +1562,341 @@ def seats_explorer(
             "selected_seat": selected_seat,
         },
     )
+
+
+@router.get("/projects", response_class=HTMLResponse)
+def projects_hub(
+    request: Request,
+    q: str = Query(default=""),
+    state: str = Query(default=""),
+    sector: str = Query(default=""),
+    commitment_kind: str = Query(default=""),
+    status: str = Query(default=""),
+    institution_slug: str = Query(default=""),
+    administration: str = Query(default=""),
+    view: str = Query(default="all"),
+    session: Session = Depends(get_session),
+):
+    insights = projects_intelligence_insights(session)
+    stmt = select(GovernmentProject).where(GovernmentProject.publication_status == "verified")
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            GovernmentProject.title.ilike(like)
+            | GovernmentProject.aliases_json.ilike(like)
+            | GovernmentProject.canonical_uid.ilike(like)
+        )
+    if sector.strip():
+        stmt = stmt.where(GovernmentProject.sector == sector.strip().lower())
+    if commitment_kind.strip():
+        stmt = stmt.where(GovernmentProject.commitment_kind == commitment_kind.strip().lower())
+    if status.strip():
+        stmt = stmt.where(GovernmentProject.status == status.strip().lower())
+    if administration.strip():
+        stmt = stmt.where(GovernmentProject.administration_label.ilike(f"%{administration.strip()}%"))
+
+    reg_map = {r.id: r for r in session.exec(select(AdminRegion))}
+    if state.strip():
+        st_reg = next((r for r in reg_map.values() if r.slug == state.strip()), None)
+        if st_reg and st_reg.id is not None:
+            rids = [st_reg.id] + [r.id for r in reg_map.values() if r.parent_id == st_reg.id and r.id is not None]
+            stmt = stmt.where(GovernmentProject.region_id.in_(rids))
+        else:
+            stmt = stmt.where(GovernmentProject.id == -1)
+
+    inst_map = {i.id: i for i in session.exec(select(Institution))}
+    if institution_slug.strip():
+        inst = next((i for i in inst_map.values() if i.slug == institution_slug.strip()), None)
+        if inst and inst.id is not None:
+            rpids = session.exec(
+                select(ProjectOrganizationRole.project_id).where(ProjectOrganizationRole.institution_id == inst.id)
+            ).all()
+            if rpids:
+                stmt = stmt.where(
+                    (GovernmentProject.institution_id == inst.id) | GovernmentProject.id.in_(list(rpids))
+                )
+            else:
+                stmt = stmt.where(GovernmentProject.institution_id == inst.id)
+        else:
+            stmt = stmt.where(GovernmentProject.id == -1)
+
+    view_key = view.strip().lower()
+    if view_key == "mous":
+        stmt = stmt.where(GovernmentProject.commitment_kind.in_(["mou", "bilateral_agreement"]))
+    elif view_key == "investments":
+        stmt = stmt.where(GovernmentProject.commitment_kind.in_(["fdi_commitment", "ppp"]))
+    elif view_key == "active":
+        stmt = stmt.where(
+            GovernmentProject.status.in_(
+                ["mobilisation", "under_implementation", "partially_completed", "in_progress", "contract_awarded"]
+            )
+        )
+    elif view_key == "completed":
+        stmt = stmt.where(
+            GovernmentProject.status.in_(["completed", "commissioned", "operational", "delivering_benefits"])
+        )
+    elif view_key == "major":
+        stmt = stmt.where(GovernmentProject.budgeted_ngn >= 50_000_000_000)
+
+    raw_projects = list(session.exec(stmt.order_by(GovernmentProject.budgeted_ngn.desc(), GovernmentProject.id.desc())))
+    if view_key == "deadlines":
+        today = date.today()
+        raw_projects = [
+            p
+            for p in raw_projects
+            if (p.revised_completion_on or p.original_completion_on or p.expected_completion_on or p.mou_expires_on)
+            and p.status not in ("completed", "commissioned", "operational", "delivering_benefits", "cancelled", "abandoned", "mou_expired")
+            and (p.revised_completion_on or p.original_completion_on or p.expected_completion_on or p.mou_expires_on) >= today
+        ]
+    elif view_key == "followup":
+        raw_projects = [
+            p
+            for p in raw_projects
+            if p.status in ("proposed", "announced", "mou_signed", "delayed", "suspended", "status_unconfirmed", "stalled")
+        ]
+
+    now = utcnow()
+    attr_counts: dict[int, int] = {}
+    for pid in session.exec(select(ProjectOfficialAttribution.project_id)):
+        attr_counts[pid] = attr_counts.get(pid, 0) + 1
+
+    projects = []
+    for p in raw_projects[:120]:
+        lv = p.last_verified_at
+        if lv is not None and lv.tzinfo is None:
+            lv = lv.replace(tzinfo=timezone.utc)
+        fresh_days = max(0, (now - lv).days) if lv is not None else None
+        fin = project_financial_breakdown(session, p.id) if p.id is not None else {"current_by_stage": {}}
+        projects.append(
+            {
+                "project": p,
+                "region": reg_map.get(p.region_id),
+                "institution": inst_map.get(p.institution_id),
+                "officials_count": attr_counts.get(p.id, 0) if p.id is not None else 0,
+                "freshness_days": fresh_days,
+                "financials": fin,
+            }
+        )
+
+    states = sorted([r for r in reg_map.values() if r.kind == "state"], key=lambda r: r.name)
+    all_verified = list(session.exec(select(GovernmentProject).where(GovernmentProject.publication_status == "verified")))
+    sectors = sorted({p.sector for p in all_verified if p.sector})
+    administrations = sorted({p.administration_label for p in all_verified if p.administration_label})
+
+    return templates.TemplateResponse(
+        request,
+        "projects.html",
+        {
+            "title": "Projects & Commitments Intelligence — Gov Insights",
+            "active_nav": "projects",
+            "projects": projects,
+            "insights": insights,
+            "states": states,
+            "institutions": sorted(inst_map.values(), key=lambda i: i.name)[:200],
+            "sectors": sectors,
+            "commitment_kinds": list(PROJECT_COMMITMENT_KINDS),
+            "statuses": list(PROJECT_STATUSES),
+            "administrations": administrations,
+            "filters": {
+                "q": q,
+                "state": state,
+                "sector": sector,
+                "commitment_kind": commitment_kind,
+                "status": status,
+                "institution_slug": institution_slug,
+                "administration": administration,
+                "view": view_key or "all",
+            },
+            "total": len(raw_projects),
+        },
+    )
+
+
+@router.get("/projects/{slug}", response_class=HTMLResponse)
+def project_detail_page(
+    request: Request,
+    slug: str,
+    alert_saved: int = Query(default=0),
+    correction_saved: int = Query(default=0),
+    session: Session = Depends(get_session),
+):
+    proj = session.exec(
+        select(GovernmentProject).where(
+            GovernmentProject.slug == slug,
+            GovernmentProject.publication_status == "verified",
+        )
+    ).first()
+    if proj is None or proj.id is None:
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {"title": "Project Not Found — Gov Insights", "status_code": 404, "message": "The requested project or agreement was not found."},
+            status_code=404,
+        )
+
+    region = session.get(AdminRegion, proj.region_id) if proj.region_id else None
+    parent_state = (
+        session.get(AdminRegion, region.parent_id)
+        if region and region.kind == "lga" and region.parent_id
+        else None
+    )
+    lv = proj.last_verified_at
+    if lv is not None and lv.tzinfo is None:
+        lv = lv.replace(tzinfo=timezone.utc)
+    freshness_days = max(0, (utcnow() - lv).days) if lv is not None else None
+
+    financials = project_financial_breakdown(session, proj.id)
+    timeline = list(
+        session.exec(
+            select(ProjectStatusEvent)
+            .where(ProjectStatusEvent.project_id == proj.id)
+            .order_by(ProjectStatusEvent.event_date.desc(), ProjectStatusEvent.id.desc())
+        )
+    )
+    attr_rows = list(
+        session.exec(
+            select(ProjectOfficialAttribution)
+            .where(ProjectOfficialAttribution.project_id == proj.id)
+            .order_by(ProjectOfficialAttribution.event_date.desc(), ProjectOfficialAttribution.id.desc())
+        )
+    )
+    off_ids = [a.official_id for a in attr_rows]
+    off_map = (
+        {
+            o.id: o
+            for o in session.exec(
+                select(Official).where(
+                    Official.id.in_(off_ids),
+                    Official.active == True,
+                    Official.publication_status == "verified",
+                )
+            )
+        }
+        if off_ids
+        else {}
+    )
+    inst_map = {i.id: i for i in session.exec(select(Institution))}
+    officials = [
+        {"attr": a, "official": off_map[a.official_id], "institution": inst_map.get(a.institution_id_at_time)}
+        for a in attr_rows
+        if a.official_id in off_map
+    ]
+
+    org_rows = list(
+        session.exec(select(ProjectOrganizationRole).where(ProjectOrganizationRole.project_id == proj.id))
+    )
+    organizations = [
+        {"role": r, "institution": inst_map[r.institution_id]}
+        for r in org_rows
+        if r.institution_id in inst_map
+    ]
+
+    rel_out = list(session.exec(select(ProjectRelation).where(ProjectRelation.source_project_id == proj.id)))
+    rel_in = list(session.exec(select(ProjectRelation).where(ProjectRelation.target_project_id == proj.id)))
+    rel_ids = list({r.target_project_id for r in rel_out} | {r.source_project_id for r in rel_in})
+    rel_proj_map = (
+        {
+            p.id: p
+            for p in session.exec(
+                select(GovernmentProject).where(
+                    GovernmentProject.id.in_(rel_ids),
+                    GovernmentProject.publication_status == "verified",
+                )
+            )
+        }
+        if rel_ids
+        else {}
+    )
+    related_projects = {
+        "targets": [{"rel": r, "project": rel_proj_map[r.target_project_id]} for r in rel_out if r.target_project_id in rel_proj_map],
+        "sources": [{"rel": r, "project": rel_proj_map[r.source_project_id]} for r in rel_in if r.source_project_id in rel_proj_map],
+    }
+
+    monitoring_runs = list(
+        session.exec(
+            select(ProjectMonitoringRun)
+            .where(ProjectMonitoringRun.project_id == proj.id)
+            .order_by(ProjectMonitoringRun.ran_at.desc())
+            .limit(10)
+        )
+    )
+
+    return templates.TemplateResponse(
+        request,
+        "project_detail.html",
+        {
+            "title": f"{proj.title} — Projects & Commitments",
+            "active_nav": "projects",
+            "project": proj,
+            "region": region,
+            "parent_state": parent_state,
+            "freshness_days": freshness_days,
+            "financials": financials,
+            "timeline": timeline,
+            "officials": officials,
+            "organizations": organizations,
+            "related_projects": related_projects,
+            "monitoring_runs": monitoring_runs,
+            "alert_saved": bool(alert_saved),
+            "correction_saved": bool(correction_saved),
+        },
+    )
+
+
+@router.post("/projects/{slug}/follow")
+def project_follow_post(
+    slug: str,
+    email: str = Form(default=""),
+    keyword: str = Form(default=""),
+    _: None = Depends(rate_limit("follow")),
+    session: Session = Depends(get_session),
+):
+    proj = session.exec(
+        select(GovernmentProject).where(
+            GovernmentProject.slug == slug,
+            GovernmentProject.publication_status == "verified",
+        )
+    ).first()
+    if proj is None or proj.id is None:
+        return RedirectResponse("/projects", status_code=303)
+    if email.strip():
+        subscribe_watchlist(session, project_id=proj.id, email=email.strip(), keyword=keyword.strip() or None)
+    return RedirectResponse(f"/projects/{slug}?alert_saved=1", status_code=303)
+
+
+@router.post("/projects/{slug}/correction")
+def project_correction_post(
+    slug: str,
+    claim_summary: str = Form(...),
+    correction_text: str = Form(...),
+    evidence_url: str = Form(default=""),
+    submitter_name: str = Form(default=""),
+    submitter_email: str = Form(default=""),
+    _: None = Depends(rate_limit("correction")),
+    session: Session = Depends(get_session),
+):
+    proj = session.exec(
+        select(GovernmentProject).where(
+            GovernmentProject.slug == slug,
+            GovernmentProject.publication_status == "verified",
+        )
+    ).first()
+    if proj is None or proj.id is None:
+        return RedirectResponse("/projects", status_code=303)
+    session.add(
+        Correction(
+            project_id=proj.id,
+            institution_id=proj.institution_id,
+            claim_summary=claim_summary.strip()[:300],
+            correction_text=correction_text.strip()[:2000],
+            evidence_url=evidence_url.strip() or None,
+            submitter_name=submitter_name.strip() or None,
+            submitter_email=submitter_email.strip() or None,
+            status="pending",
+        )
+    )
+    session.commit()
+    return RedirectResponse(f"/projects/{slug}?correction_saved=1", status_code=303)
 
 
 @router.get("/finance", response_class=HTMLResponse)

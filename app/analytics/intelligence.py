@@ -1,6 +1,7 @@
 """Weekly governance change detection and deterministic citation-grounded civic Q&A."""
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable
@@ -21,9 +22,13 @@ from app.models import (
     Official,
     Position,
     ProcurementAward,
+    ProjectOfficialAttribution,
+    ProjectOrganizationRole,
+    ProjectStatusEvent,
     utcnow,
 )
 from app.people.temporal import judicial_retirement_alerts
+from app.projects.registry import project_financial_breakdown
 
 SAMPLE_ASK_QUERIES: tuple[str, ...] = (
     "Who has served as Governor of Lagos State?",
@@ -485,6 +490,97 @@ def weekly_governance_changes(
         enriched["official_slug"] = verified_officials[off_id].slug
         retirement_alerts.append(enriched)
 
+    # 5. Recent project lifecycle events & project attention indicators (verified projects only)
+    ref_today = ref_now.date()
+    mou_expiry_horizon = ref_today + timedelta(days=90)
+    project_terminal_statuses = frozenset(
+        {
+            "completed",
+            "commissioned",
+            "operational",
+            "delivering_benefits",
+            "cancelled",
+            "abandoned",
+            "mou_expired",
+        }
+    )
+    verified_projects = list(
+        session.exec(
+            select(GovernmentProject).where(GovernmentProject.publication_status == "verified")
+        )
+    )
+    verified_projects_by_id: dict[int, GovernmentProject] = {
+        p.id: p for p in verified_projects if p.id is not None
+    }
+    overdue_projects_count = 0
+    mous_expiring_90d_count = 0
+    for proj in verified_projects:
+        if proj.status not in project_terminal_statuses:
+            deadline = (
+                proj.revised_completion_on
+                or proj.original_completion_on
+                or proj.expected_completion_on
+            )
+            if deadline is not None and deadline < ref_today:
+                overdue_projects_count += 1
+        if (
+            proj.status == "mou_signed"
+            and proj.mou_expires_on is not None
+            and ref_today <= proj.mou_expires_on <= mou_expiry_horizon
+        ):
+            mous_expiring_90d_count += 1
+
+    project_events = (
+        list(
+            session.exec(
+                select(ProjectStatusEvent).where(
+                    ProjectStatusEvent.project_id.in_(list(verified_projects_by_id))
+                )
+            )
+        )
+        if verified_projects_by_id
+        else []
+    )
+    filtered_project_events: list[tuple[date, datetime, ProjectStatusEvent]] = []
+    conflicting_project_events_count = 0
+    for pev in project_events:
+        if pev.verification_status == "conflicting":
+            conflicting_project_events_count += 1
+        pev_ts = _aware_utc(pev.published_at or pev.created_at)
+        in_window = (pev_ts is not None and pev_ts >= cutoff) or (
+            pev.event_date is not None and pev.event_date >= cutoff_date
+        )
+        if not in_window:
+            continue
+        sort_d = pev.event_date or (pev_ts.date() if pev_ts else cutoff_date)
+        filtered_project_events.append((sort_d, pev_ts or cutoff, pev))
+
+    filtered_project_events.sort(key=lambda item: (item[0], item[1], item[2].id or 0), reverse=True)
+    recent_project_events: list[dict[str, Any]] = []
+    for _, pev_ts, pev in filtered_project_events[:15]:
+        proj = verified_projects_by_id[pev.project_id]
+        recent_project_events.append(
+            {
+                "id": pev.id,
+                "project_id": proj.id,
+                "canonical_uid": proj.canonical_uid,
+                "project_slug": proj.slug,
+                "project_title": proj.title,
+                "commitment_kind": proj.commitment_kind,
+                "event_kind": pev.event_kind,
+                "from_status": pev.from_status,
+                "to_status": pev.to_status,
+                "title": pev.title,
+                "summary": pev.summary,
+                "event_date": _iso_date(pev.event_date),
+                "published_at": pev_ts.isoformat(),
+                "verification_status": pev.verification_status,
+                "source_name": pev.source_name,
+                "source_url": pev.source_url,
+            }
+        )
+        citation_pairs.append((pev.source_name, pev.source_url))
+
     return {
         "window_days": window_days,
         "as_of": ref_now.isoformat(),
@@ -493,6 +589,7 @@ def weekly_governance_changes(
             "recent_appointments_and_moves": recent_appointments_and_moves,
             "recent_civic_activities": recent_civic_activities,
             "newly_verified_seats": newly_verified_seats,
+            "recent_project_events": recent_project_events,
         },
         "requires_attention": {
             "pending_moves_count": len(pending_moves_rows),
@@ -500,6 +597,9 @@ def weekly_governance_changes(
             "judicial_retirement_alerts": retirement_alerts,
             "stale_positions_count": stale_positions_count,
             "unverified_seats_count": unverified_seats_count,
+            "overdue_projects_count": overdue_projects_count,
+            "mous_expiring_90d_count": mous_expiring_90d_count,
+            "conflicting_project_events_count": conflicting_project_events_count,
         },
         "limitations": list(_WEEKLY_LIMITATIONS),
         "citations": _dedupe_citations(citation_pairs),
@@ -556,6 +656,31 @@ def _classify_intent(ql: str) -> tuple[str, list[str]]:
         "allocations",
         "ngn",
         "naira",
+        "mou",
+        "mous",
+        "memorandum",
+        "memoranda",
+        "agreement",
+        "agreements",
+        "commitment",
+        "commitments",
+        "fdi",
+        "ppp",
+        "highway",
+        "highways",
+        "bridge",
+        "bridges",
+        "rail",
+        "railway",
+        "port",
+        "ports",
+        "dam",
+        "dams",
+        "hydro",
+        "investment",
+        "investments",
+        "commissioned",
+        "stalled",
     }
     if tokens & finance_triggers or any(
         re.search(rf"\b{kw}", ql)
@@ -568,6 +693,15 @@ def _classify_intent(ql: str) -> tuple[str, list[str]]:
             "expenditure",
             "allocation",
             "naira",
+            "memorand",
+            "agreement",
+            "commitment",
+            "highway",
+            "bridge",
+            "railway",
+            "investment",
+            "commissioned",
+            "stalled",
         )
     ):
         return "public_finance", facets
@@ -738,6 +872,8 @@ def _general_lookup_facts(
     seats: list[OfficeSeat],
     activities: list[ActivityEvent],
     limit: int,
+    *,
+    projects: list[GovernmentProject] | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str | None, str | None]]]:
     tokens = _tokenize(q)
     if not tokens:
@@ -850,6 +986,45 @@ def _general_lookup_facts(
                     "badge": "allegation" if ev.status == "allegation" else f"{ev.kind} · {ev.status}",
                 },
                 (ev.source_name, ev.source_url),
+            )
+        )
+
+    for proj in projects or []:
+        haystack = " ".join(
+            [
+                proj.title,
+                proj.aliases_json or "",
+                proj.canonical_uid or "",
+                proj.commitment_kind or "",
+                proj.sector or "",
+                proj.location_text or "",
+                proj.summary or "",
+                proj.administration_label or "",
+            ]
+        ).lower()
+        score = sum(2 if tok in proj.title.lower() else 1 for tok in tokens if tok in haystack)
+        if ql and ql in proj.title.lower():
+            score += 4
+        if score <= 0:
+            continue
+        detail = (
+            f"{(proj.commitment_kind or 'project').replace('_', ' ').title()} · "
+            f"Status: {(proj.status or 'unknown').replace('_', ' ')}"
+            + (f" · {proj.canonical_uid}" if proj.canonical_uid else "")
+            + (f" · {proj.summary}" if proj.summary else "")
+        )
+        scored.append(
+            (
+                score,
+                {
+                    "title": proj.title,
+                    "detail": detail[:320],
+                    "url": f"/projects/{proj.slug}",
+                    "source_name": proj.source_name,
+                    "source_url": proj.source_url,
+                    "badge": f"project · {(proj.status or 'unknown').replace('_', ' ')}",
+                },
+                (proj.source_name, proj.source_url),
             )
         )
 
@@ -1381,6 +1556,29 @@ _ELECTION_GENERIC_WORDS = frozenset(
 )
 
 
+def _format_project_stage_amount(item: dict[str, Any]) -> str:
+    currency = item.get("currency") or "NGN"
+    amount_orig = float(item.get("amount_original") or 0.0)
+    amount_ngn = item.get("amount_ngn_equivalent")
+    if currency == "NGN":
+        return f"NGN {amount_orig:,.2f}"
+    if amount_ngn is not None:
+        return f"{currency} {amount_orig:,.2f} (NGN {float(amount_ngn):,.2f})"
+    return f"{currency} {amount_orig:,.2f}"
+
+
+def _parse_project_aliases(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(x).strip() for x in parsed if isinstance(x, str) and x.strip()]
+
+
 def _answer_public_finance(
     session: Session,
     q: str,
@@ -1420,7 +1618,7 @@ def _answer_public_finance(
             if rid in regions
         )
 
-    scored: list[tuple[int, float, dict[str, Any], tuple[str | None, str | None]]] = []
+    scored: list[tuple[int, float, dict[str, Any], list[tuple[str | None, str | None]]]] = []
 
     for b in session.exec(select(BudgetAllocation)):
         if years and b.fiscal_year not in years:
@@ -1465,7 +1663,7 @@ def _answer_public_finance(
                     "badge": f"Budget · FY {b.fiscal_year}",
                     "record_kind": "budget",
                 },
-                (b.source_name, b.source_url),
+                [(b.source_name, b.source_url)],
             )
         )
 
@@ -1519,12 +1717,58 @@ def _answer_public_finance(
                     "badge": f"Procurement · {a.status}",
                     "record_kind": "procurement",
                 },
-                (a.source_name, a.source_url),
+                [(a.source_name, a.source_url)],
             )
         )
 
-    for p in session.exec(select(GovernmentProject)):
-        proj_year = p.fiscal_year or (p.announced_on.year if p.announced_on else None)
+    verified_projects = list(
+        session.exec(
+            select(GovernmentProject).where(GovernmentProject.publication_status == "verified")
+        )
+    )
+    verified_proj_ids = [p.id for p in verified_projects if p.id is not None]
+    proj_official_links: dict[int, list[ProjectOfficialAttribution]] = defaultdict(list)
+    proj_org_links: dict[int, list[ProjectOrganizationRole]] = defaultdict(list)
+    if verified_proj_ids:
+        for attr in session.exec(
+            select(ProjectOfficialAttribution).where(
+                ProjectOfficialAttribution.project_id.in_(verified_proj_ids)
+            )
+        ):
+            proj_official_links[attr.project_id].append(attr)
+        for org_role in session.exec(
+            select(ProjectOrganizationRole).where(
+                ProjectOrganizationRole.project_id.in_(verified_proj_ids)
+            )
+        ):
+            proj_org_links[org_role.project_id].append(org_role)
+
+    project_intent_boost_terms = (
+        "project",
+        "stalled",
+        "abandoned",
+        "mou",
+        "memorandum",
+        "agreement",
+        "commitment",
+        "fdi",
+        "ppp",
+        "highway",
+        "bridge",
+        "rail",
+        "port",
+        "dam",
+        "hydro",
+        "investment",
+        "commissioned",
+    )
+
+    for p in verified_projects:
+        proj_year = (
+            p.fiscal_year
+            or (p.announced_on.year if p.announced_on else None)
+            or (p.signed_on.year if p.signed_on else None)
+        )
         if years and proj_year not in years:
             continue
         inst = insts.get(p.institution_id) if p.institution_id is not None else None
@@ -1534,55 +1778,201 @@ def _answer_public_finance(
             if p.overseeing_official_id is not None
             else None
         )
+        proj_citations: list[tuple[str | None, str | None]] = [(p.source_name, p.source_url)]
+
+        linked_official_names: list[str] = []
+        seen_officials: set[str] = set()
+        if overseer is not None:
+            linked_official_names.append(overseer.name)
+            seen_officials.add(overseer.name.lower())
+        for attr in proj_official_links.get(p.id or -1, []):
+            off = verified_officials.get(attr.official_id)
+            if off is not None and off.name.lower() not in seen_officials:
+                linked_official_names.append(off.name)
+                seen_officials.add(off.name.lower())
+            proj_citations.append((attr.source_name, attr.source_url))
+
+        linked_org_names: list[str] = []
+        seen_orgs: set[str] = set()
+        if inst is not None:
+            linked_org_names.append(inst.name)
+            seen_orgs.add(inst.name.lower())
+        for org_role in proj_org_links.get(p.id or -1, []):
+            linked_inst = insts.get(org_role.institution_id)
+            if linked_inst is not None and linked_inst.name.lower() not in seen_orgs:
+                linked_org_names.append(linked_inst.name)
+                seen_orgs.add(linked_inst.name.lower())
+            proj_citations.append((org_role.source_name, org_role.source_url))
+
+        kind_synonym_bits: list[str] = []
+        if p.commitment_kind == "mou" or p.status in ("mou_signed", "mou_expired"):
+            kind_synonym_bits.append("mou memorandum agreement")
+        if p.commitment_kind == "bilateral_agreement":
+            kind_synonym_bits.append("bilateral agreement")
+        if p.commitment_kind == "fdi_commitment":
+            kind_synonym_bits.append("fdi foreign direct investment commitment")
+        if p.commitment_kind == "ppp":
+            kind_synonym_bits.append("ppp public private partnership")
+
+        aliases = _parse_project_aliases(p.aliases_json)
         haystack = " ".join(
             [
+                p.canonical_uid or "",
                 p.title,
+                *aliases,
+                p.commitment_kind,
+                p.commitment_kind.replace("_", " "),
                 p.sector,
+                p.sector.replace("_", " "),
                 p.status,
+                p.status.replace("_", " "),
+                *kind_synonym_bits,
+                p.location_text or "",
+                p.administration_label or "",
                 p.contractor_name or "",
                 p.summary or "",
-                inst.name if inst else "",
+                p.deliverables or "",
+                p.financing_structure or "",
                 reg.name if reg else "",
-                overseer.name if overseer else "",
+                *linked_official_names,
+                *linked_org_names,
             ]
         ).lower()
         if not _in_region(p.region_id, p.institution_id, haystack):
             continue
         if specific_tokens and not any(tok in haystack for tok in specific_tokens):
             continue
+
         score = sum(1 for tok in specific_tokens if tok in haystack) + (
-            2 if "project" in ql or "stalled" in ql or "abandoned" in ql else 0
+            2 if any(term in ql for term in project_intent_boost_terms) else 0
         )
+
+        breakdown = (
+            project_financial_breakdown(session, p.id)
+            if p.id is not None
+            else {"current_by_stage": {}, "revisions": [], "currency_totals_ngn": {}}
+        )
+        current_by_stage = breakdown["current_by_stage"]
+        announced_item = current_by_stage.get("announced_investment")
+        pledged_item = current_by_stage.get("financing_pledged")
+        estimated_item = current_by_stage.get("estimated_cost")
+        revised_item = current_by_stage.get("revised_cost")
+        contract_item = current_by_stage.get("contract_award")
+        secured_item = current_by_stage.get("financing_secured")
+        disbursed_item = current_by_stage.get("released_disbursed")
+
+        for item in current_by_stage.values():
+            if item is not None:
+                proj_citations.append((item.get("source_name"), item.get("source_url")))
+
         detail_parts = [
+            p.canonical_uid or "Project",
+            f"Kind: {p.commitment_kind.replace('_', ' ')}",
+            f"Status: {p.status.replace('_', ' ')}",
             inst.name if inst else (reg.name if reg else "Public Project"),
-            f"Budgeted: NGN {p.budgeted_ngn:,.2f}",
-            f"Completion: {p.completion_pct}% ({p.status.replace('_', ' ')})",
         ]
-        if p.disbursed_ngn is not None:
-            detail_parts.append(f"Disbursed: NGN {p.disbursed_ngn:,.2f}")
+        if announced_item:
+            detail_parts.append(
+                f"Announced (non-binding): {_format_project_stage_amount(announced_item)}"
+            )
+        if pledged_item:
+            detail_parts.append(f"Pledged: {_format_project_stage_amount(pledged_item)}")
+        if estimated_item:
+            detail_parts.append(f"Estimated cost: {_format_project_stage_amount(estimated_item)}")
+        if revised_item:
+            detail_parts.append(f"Revised cost: {_format_project_stage_amount(revised_item)}")
+        if contract_item:
+            detail_parts.append(f"Contract award: {_format_project_stage_amount(contract_item)}")
+        if secured_item:
+            detail_parts.append(
+                f"Secured financing: {_format_project_stage_amount(secured_item)}"
+            )
+        if disbursed_item:
+            detail_parts.append(f"Disbursed: {_format_project_stage_amount(disbursed_item)}")
+        if not any(
+            (announced_item, pledged_item, estimated_item, revised_item, contract_item, secured_item, disbursed_item)
+        ):
+            detail_parts.append(f"Budgeted: NGN {p.budgeted_ngn:,.2f}")
+            if p.disbursed_ngn is not None:
+                detail_parts.append(f"Disbursed: NGN {p.disbursed_ngn:,.2f}")
+
+        detail_parts.append(f"Completion: {p.completion_pct}%")
         if p.contractor_name:
             detail_parts.append(f"Contractor: {p.contractor_name}")
+        if linked_official_names:
+            detail_parts.append(f"Officials: {', '.join(linked_official_names[:4])}")
+        if linked_org_names:
+            detail_parts.append(f"Organizations: {', '.join(linked_org_names[:4])}")
+
+        financial_highlights = {
+            "announced_ngn": (
+                announced_item.get("amount_ngn_equivalent") if announced_item else None
+            ),
+            "pledged_ngn": pledged_item.get("amount_ngn_equivalent") if pledged_item else None,
+            "estimated_cost_ngn": (
+                estimated_item.get("amount_ngn_equivalent")
+                if estimated_item
+                else (float(p.budgeted_ngn) if p.budgeted_ngn else None)
+            ),
+            "revised_cost_ngn": (
+                revised_item.get("amount_ngn_equivalent") if revised_item else None
+            ),
+            "contract_award_ngn": (
+                contract_item.get("amount_ngn_equivalent") if contract_item else None
+            ),
+            "secured_ngn": secured_item.get("amount_ngn_equivalent") if secured_item else None,
+            "released_disbursed_ngn": (
+                disbursed_item.get("amount_ngn_equivalent")
+                if disbursed_item
+                else p.disbursed_ngn
+            ),
+            "current_stages": {
+                stage: {
+                    "amount_original": item["amount_original"],
+                    "currency": item["currency"],
+                    "amount_ngn_equivalent": item["amount_ngn_equivalent"],
+                    "verification_status": item["verification_status"],
+                    "source_name": item["source_name"],
+                    "source_url": item["source_url"],
+                }
+                for stage, item in current_by_stage.items()
+                if item is not None
+            },
+        }
+        stage_amounts = [
+            float(item["amount_ngn_equivalent"])
+            for item in current_by_stage.values()
+            if item is not None and item.get("amount_ngn_equivalent") is not None
+        ]
+        sort_value = max([float(p.budgeted_ngn or 0.0), *stage_amounts])
+
         scored.append(
             (
                 score,
-                float(p.budgeted_ngn or 0.0),
+                sort_value,
                 {
                     "title": p.title,
+                    "canonical_uid": p.canonical_uid,
+                    "commitment_kind": p.commitment_kind,
+                    "status": p.status,
                     "detail": " · ".join(detail_parts),
+                    "financial_highlights": financial_highlights,
+                    "linked_officials": linked_official_names,
+                    "linked_organizations": linked_org_names,
                     "url": f"/institutions/{inst.slug}" if inst else "/finance",
                     "source_name": p.source_name,
                     "source_url": p.source_url,
                     "badge": f"Project · {p.status}",
                     "record_kind": "project",
                 },
-                (p.source_name, p.source_url),
+                proj_citations,
             )
         )
 
     scored.sort(key=lambda item: (-item[0], -item[1], item[2]["title"].lower()))
     top = scored[:limit]
     facts = [item[2] for item in top]
-    citations = _dedupe_citations([item[3] for item in top])
+    citations = _dedupe_citations(pair for item in top for pair in item[3])
 
     if facts:
         answer = (
@@ -1847,8 +2237,21 @@ def ask_gov_insights(
             q, ql, verified_officials, positions, positions_by_official, insts, regions, seats, activities, safe_limit
         )
 
+    verified_projects = list(
+        session.exec(
+            select(GovernmentProject).where(GovernmentProject.publication_status == "verified")
+        )
+    )
     facts, citation_pairs = _general_lookup_facts(
-        q, ql, verified_officials, positions_by_official, insts, seats, activities, safe_limit
+        q,
+        ql,
+        verified_officials,
+        positions_by_official,
+        insts,
+        seats,
+        activities,
+        safe_limit,
+        projects=verified_projects,
     )
     answer = (
         f"Found {len(facts)} verified record(s) matching '{q}'."

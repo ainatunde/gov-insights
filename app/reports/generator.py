@@ -19,6 +19,7 @@ from app.auth.entitlements import Feature
 from app.config import get_settings
 from app.guardian.checks import run_all_checks
 from app.models import (
+    FINANCIAL_STAGE_KINDS,
     ActivityEvent,
     AdminRegion,
     BudgetAllocation,
@@ -37,10 +38,17 @@ from app.models import (
     PartyMembership,
     Position,
     ProcurementAward,
+    ProjectFinancialItem,
+    ProjectMonitoringRun,
+    ProjectOrganizationRole,
+    ProjectRelation,
+    ProjectStatusEvent,
     utcnow,
 )
 from app.people.succession import seat_coverage_summary, vacant_seats
 from app.people.temporal import current_clause, judicial_retirement_alerts
+from app.projects.insights import projects_intelligence_insights
+from app.projects.registry import aggregate_financials_deduplicated
 
 REPORT_CATALOG: dict[str, dict[str, str]] = {
     "nigeria-government-brief": {
@@ -122,6 +130,42 @@ REPORT_CATALOG: dict[str, dict[str, str]] = {
         "summary": (
             "Budget allocations vs. expenditure, public procurement contract awards, "
             "project delivery tracking, and stalled-disbursement alerts."
+        ),
+    },
+    "projects-intelligence-report": {
+        "title": "Government Projects Intelligence Report",
+        "cadence": "Weekly",
+        "audience": "Media, Infrastructure Investors, Consulting, NGOs",
+        "summary": (
+            "Portfolio overview of active infrastructure projects, status transitions, "
+            "multi-administration handovers, and geographic concentration."
+        ),
+    },
+    "mou-agreements-monitor": {
+        "title": "MOU & International Agreements Monitor",
+        "cadence": "Weekly",
+        "audience": "Diplomatic Missions, Law Firms, Trade Agencies, Banks",
+        "summary": (
+            "Signed MOUs, bilateral agreements, approaching expiry windows, "
+            "MOU-to-project conversions, and non-binding partner disclosures."
+        ),
+    },
+    "investment-commitments-report": {
+        "title": "Investment Commitments & Financing Gap Report",
+        "cadence": "Monthly",
+        "audience": "Investors, Development Banks, Sovereign Funds, Corporates",
+        "summary": (
+            "Deduplicated comparison of announced investments vs. pledged/secured "
+            "financing and confirmed expenditure across sectors and currencies."
+        ),
+    },
+    "commitment-followup-report": {
+        "title": "Government Commitment Follow-Up & Stale Records Report",
+        "cadence": "Weekly",
+        "audience": "Civil Society, Media, Researchers, Government Audit Units",
+        "summary": (
+            "Overdue deadlines, revised completion timelines, prolonged information "
+            "gaps (>180d), and proactive monitoring outcomes."
         ),
     },
 }
@@ -2481,6 +2525,1213 @@ def _build_procurement_budget_monitor(
     }
 
 
+def _fmt_currency_amount(
+    amount: float | None,
+    currency: str = "NGN",
+    *,
+    compact: bool = False,
+) -> str:
+    """Format an amount in NGN or foreign currency into PDF-safe Helvetica text."""
+    if amount is None:
+        return "N/A"
+    norm_ccy = (currency or "NGN").strip().upper() or "NGN"
+    if norm_ccy == "NGN":
+        return _fmt_ngn(amount, compact=compact)
+    val = float(amount)
+    if compact:
+        abs_val = abs(val)
+        if abs_val >= 1_000_000_000_000:
+            raw = f"{norm_ccy} {val / 1_000_000_000_000:.2f}T"
+        elif abs_val >= 1_000_000_000:
+            raw = f"{norm_ccy} {val / 1_000_000_000:.2f}B"
+        elif abs_val >= 1_000_000:
+            raw = f"{norm_ccy} {val / 1_000_000:.1f}M"
+        elif abs_val >= 1_000:
+            raw = f"{norm_ccy} {val / 1_000:.1f}K"
+        else:
+            raw = f"{norm_ccy} {val:,.0f}"
+        return _pdf_safe(raw)
+    return _pdf_safe(f"{norm_ccy} {val:,.0f}")
+
+
+def _verified_projects_list(session: Session) -> list[GovernmentProject]:
+    """Return verified-only GovernmentProject rows ordered by budget and ID."""
+    return list(
+        session.exec(
+            select(GovernmentProject)
+            .where(GovernmentProject.publication_status == "verified")
+            .order_by(desc(GovernmentProject.budgeted_ngn), GovernmentProject.id.asc())
+        )
+    )
+
+
+def _query_period_project_events(
+    session: Session,
+    *,
+    period_start: date | None,
+    period_end: date | None,
+    project_ids: set[int] | None = None,
+    limit: int = 20,
+) -> list[ProjectStatusEvent]:
+    """Fetch period-filtered ProjectStatusEvent rows linked to verified projects."""
+    if project_ids is not None and not project_ids:
+        return []
+    stmt = (
+        select(ProjectStatusEvent)
+        .join(GovernmentProject, ProjectStatusEvent.project_id == GovernmentProject.id)
+        .where(
+            GovernmentProject.publication_status == "verified",
+            *_date_or_dt_clauses(
+                ProjectStatusEvent.event_date,
+                ProjectStatusEvent.created_at,
+                period_start,
+                period_end,
+            ),
+        )
+    )
+    if project_ids is not None:
+        stmt = stmt.where(ProjectStatusEvent.project_id.in_(sorted(project_ids)))
+    return list(
+        session.exec(
+            stmt.order_by(
+                desc(ProjectStatusEvent.event_date),
+                desc(ProjectStatusEvent.created_at),
+                desc(ProjectStatusEvent.id),
+            ).limit(limit)
+        )
+    )
+
+
+def _project_status_color(status: str | None) -> tuple[int, int, int]:
+    norm = (status or "").strip().lower()
+    if norm in {"stalled", "abandoned", "cancelled", "mou_expired", "delayed"}:
+        return _RED_TEXT
+    if norm in {"suspended", "awaiting_regulatory", "awaiting_financing", "status_unconfirmed"}:
+        return _AMBER_TEXT
+    return _EMERALD
+
+
+def _render_project_events_section(
+    pdf: _BriefPDF,
+    events: list[ProjectStatusEvent],
+    projects_by_id: dict[int, GovernmentProject],
+    *,
+    title: str,
+    subtitle: str,
+    empty_message: str,
+) -> None:
+    """Render chronological ProjectStatusEvent items within the reporting window."""
+    _render_section_header(pdf, title, subtitle)
+    if not events:
+        _render_empty(pdf, empty_message)
+        return
+    for ev in events:
+        proj = projects_by_id.get(ev.project_id)
+        uid_part = f"[{proj.canonical_uid}] " if proj and proj.canonical_uid else ""
+        proj_name = proj.title if proj else f"Project #{ev.project_id}"
+        heading = f"{uid_part}{proj_name} - {ev.title}"
+        from_part = f"{ev.from_status} -> " if ev.from_status else ""
+        meta = (
+            f"Transition: {from_part}{ev.to_status}  |  "
+            f"Kind: {ev.event_kind.replace('_', ' ').title()}  |  "
+            f"Verification: {ev.verification_status.replace('_', ' ').title()}  |  "
+            f"Date: {_fmt_date(ev.event_date or ev.created_at)}"
+        )
+        body = ev.summary or ev.excerpt
+        _render_item_block(
+            pdf,
+            heading=heading,
+            meta=meta,
+            body=body,
+            citation=_fmt_citation(ev.source_name, ev.source_url, ev.event_date or ev.created_at),
+            status_color=_project_status_color(ev.to_status),
+        )
+
+
+def _render_project_methodology_disclosure(
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None,
+    period_end: date | None,
+    extra_notes: list[str] | None = None,
+) -> None:
+    """Render consistent Projects & Commitments methodology, scope, and limitations disclosure."""
+    notes = [
+        (
+            "Public-record & verified-only scope: coverage reflects verified official announcements, "
+            "ministry/agency releases, procurement filings, and corroborated public reporting "
+            "(publication_status='verified' only; pending_review, probable, rejected, and merged records are excluded)."
+        ),
+        (
+            "MOU announced != invested: signed MOUs, headline investment pledges, and announced "
+            "allocations are non-binding preliminary commitments until financial close, binding "
+            "contracts, or confirmed expenditure are documented."
+        ),
+        (
+            "Silence != abandonment or failure: absence of recent public reporting (>180 days) "
+            "reflects public-evidence availability and monitoring cadence rather than confirmed "
+            "project failure, cancellation, or abandonment."
+        ),
+        (
+            "Zero double-counting: child sub-lots, superseded projects, and converted MOUs flagged "
+            "counts_toward_totals=False are excluded from deduplicated NGN-equivalent stage totals; "
+            "foreign-currency items without a verified FX rate are reported as unconverted rather than estimated."
+        ),
+    ]
+    if extra_notes:
+        notes.extend(extra_notes)
+    _render_coverage_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        notes=notes,
+    )
+
+
+def _build_projects_intelligence_report(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    """Build the weekly Government Projects Intelligence Report."""
+    insights = projects_intelligence_insights(session)
+    totals = insights["totals"]
+    verified_projects = _verified_projects_list(session)
+    projects_by_id = {p.id: p for p in verified_projects if p.id is not None}
+    fin_agg = aggregate_financials_deduplicated(session, verified_projects)
+    by_stage = fin_agg["by_stage"]
+
+    period_events = _query_period_project_events(
+        session,
+        period_start=period_start,
+        period_end=period_end,
+        limit=15,
+    )
+
+    inst_ids = {p.institution_id for p in verified_projects if p.institution_id is not None}
+    reg_ids = {p.region_id for p in verified_projects if p.region_id is not None}
+    institutions = _institutions_map(session, inst_ids)
+    regions = (
+        {
+            r.id: r
+            for r in session.exec(select(AdminRegion).where(AdminRegion.id.in_(list(reg_ids))))
+            if r.id is not None
+        }
+        if reg_ids
+        else {}
+    )
+
+    _render_kpis(
+        pdf,
+        [
+            ("Verified Projects", totals["total_verified"]),
+            ("Active Impl.", totals["active_implementation_count"]),
+            ("Completed / Ops", totals["completed_or_operational_count"]),
+            ("Multi-Admin", totals["multi_admin_count"]),
+            ("Period Events", len(period_events)),
+        ],
+    )
+
+    # 1. Portfolio Snapshot & Deduplicated Sector Breakdown
+    _render_section_header(
+        pdf,
+        "1. Portfolio Snapshot & Deduplicated Sector Breakdown",
+        (
+            f"Deduplicated across {fin_agg['included_projects']} counting project(s) "
+            f"({fin_agg['excluded_projects']} child/superseded excluded); "
+            f"total announced {_fmt_ngn(by_stage.get('announced_investment'), compact=True)}, "
+            f"secured {_fmt_ngn(by_stage.get('financing_secured'), compact=True)}."
+        ),
+    )
+    for fact in insights.get("confirmed_facts", [])[:6]:
+        pdf.ensure_space(7)
+        pdf.set_x(pdf.l_margin)
+        pdf.set_font("Helvetica", size=8.5)
+        pdf.set_text_color(*_INK)
+        pdf.multi_cell(pdf.epw, 4.2, _pdf_safe(f"* {fact}"), new_x="LMARGIN", new_y="NEXT")
+    if insights.get("confirmed_facts"):
+        pdf.set_y(pdf.get_y() + 2.5)
+
+    projects_by_sector: dict[str, list[GovernmentProject]] = defaultdict(list)
+    for proj in verified_projects:
+        projects_by_sector[(proj.sector or "unspecified").strip().lower()].append(proj)
+    if projects_by_sector:
+        sector_rows: list[list[str]] = []
+        for sector_key, sec_projs in sorted(
+            projects_by_sector.items(),
+            key=lambda kv: (-len(kv[1]), kv[0]),
+        )[:12]:
+            sec_agg = aggregate_financials_deduplicated(session, sec_projs)
+            sec_stage = sec_agg["by_stage"]
+            sector_rows.append(
+                [
+                    sector_key.replace("_", " ").title(),
+                    str(len(sec_projs)),
+                    str(sec_agg["included_projects"]),
+                    _fmt_ngn(sec_stage.get("estimated_cost"), compact=True),
+                    _fmt_ngn(sec_stage.get("financing_secured"), compact=True),
+                ]
+            )
+        _render_table(
+            pdf,
+            ["Sector", "Verified", "Counting", "Est. Cost (NGN)", "Secured (NGN)"],
+            sector_rows,
+            [0.30, 0.12, 0.12, 0.23, 0.23],
+        )
+    else:
+        _render_empty(pdf, "No verified government projects available in the registry.")
+
+    # 2. Period Status Transitions & Lifecycle Events
+    _render_project_events_section(
+        pdf,
+        period_events,
+        projects_by_id,
+        title="2. Status Transitions & Lifecycle Events (Period)",
+        subtitle="Verified project status changes, milestones, and updates logged in the reporting period.",
+        empty_message="No verified project status events recorded within this reporting window.",
+    )
+
+    # 3. Active & Priority Infrastructure Portfolio
+    _render_section_header(
+        pdf,
+        "3. Active & Priority Infrastructure Portfolio",
+        "Leading verified infrastructure and commitment records ordered by counting status and scale.",
+    )
+    if verified_projects:
+        ordered = sorted(
+            verified_projects,
+            key=lambda p: (
+                0 if p.counts_toward_totals else 1,
+                -float(p.budgeted_ngn or 0.0),
+                p.id or 0,
+            ),
+        )
+        for proj in ordered[:12]:
+            inst = institutions.get(proj.institution_id) if proj.institution_id else None
+            reg = regions.get(proj.region_id) if proj.region_id else None
+            uid_prefix = f"[{proj.canonical_uid}] " if proj.canonical_uid else ""
+            count_note = "" if proj.counts_toward_totals else "  |  EXCLUDED FROM TOTALS (CHILD/SUPERSEDED)"
+            meta = (
+                f"Status: {proj.status.replace('_', ' ').upper()}{count_note}  |  "
+                f"Kind: {proj.commitment_kind.replace('_', ' ').title()}  |  "
+                f"Completion: {proj.completion_pct}%"
+            )
+            details = [f"Sector: {proj.sector.replace('_', ' ').title()}"]
+            if reg:
+                details.append(f"Region: {reg.name}")
+            if inst:
+                details.append(f"Authority: {inst.name}")
+            if proj.administration_label:
+                details.append(f"Admin: {proj.administration_label}")
+            if proj.budgeted_ngn > 0:
+                details.append(f"Est. Budget: {_fmt_ngn(proj.budgeted_ngn, compact=True)}")
+            if proj.summary:
+                details.append(proj.summary)
+            _render_item_block(
+                pdf,
+                heading=f"{uid_prefix}{proj.title}",
+                meta=meta,
+                body=" | ".join(details),
+                citation=_fmt_citation(proj.source_name, proj.source_url, proj.announced_on),
+                status_color=_project_status_color(proj.status),
+            )
+    else:
+        _render_empty(pdf, "No active verified projects available.")
+
+    # 4. Multi-Administration Handovers & Continuity
+    _render_section_header(
+        pdf,
+        "4. Multi-Administration Handovers & Continuity",
+        "Projects spanning multiple administrations or carrying an inherited_by attribution.",
+    )
+    multi_admin = insights.get("multi_administration_projects", [])
+    if multi_admin:
+        ma_rows = [
+            [
+                str(r.get("canonical_uid") or "-"),
+                str(r.get("title") or "-"),
+                str(r.get("status") or "-").replace("_", " ").title(),
+                ", ".join(r.get("administrations") or []) or "-",
+                "Yes" if r.get("has_inherited_role") else "No",
+            ]
+            for r in multi_admin[:12]
+        ]
+        _render_table(
+            pdf,
+            ["UID", "Project", "Status", "Administrations", "Inherited"],
+            ma_rows,
+            [0.16, 0.34, 0.16, 0.24, 0.10],
+        )
+    else:
+        _render_empty(pdf, "No multi-administration handover attributions recorded.")
+
+    # 5. Geographic Concentration
+    _render_section_header(
+        pdf,
+        "5. Geographic Concentration by Region & Zone",
+        "Regional distribution of verified projects with deduplicated NGN-equivalent totals.",
+    )
+    geo = insights.get("geographic_concentration", [])
+    if geo:
+        geo_rows = [
+            [
+                str(g.get("region_name") or "-"),
+                str(g.get("zone_name") or "-"),
+                str(g.get("projects_count", 0)),
+                _fmt_ngn(g.get("announced_ngn"), compact=True),
+                _fmt_ngn(g.get("secured_ngn"), compact=True),
+            ]
+            for g in geo[:15]
+        ]
+        _render_table(
+            pdf,
+            ["Region", "Geo Zone", "Projects", "Announced NGN", "Secured NGN"],
+            geo_rows,
+            [0.24, 0.22, 0.12, 0.21, 0.21],
+        )
+    else:
+        _render_empty(pdf, "No regionally tagged verified projects recorded.")
+
+    _render_project_methodology_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+    )
+
+    return {
+        "total_verified": totals["total_verified"],
+        "counted_for_totals": totals["counted_for_totals"],
+        "active_implementation_count": totals["active_implementation_count"],
+        "completed_or_operational_count": totals["completed_or_operational_count"],
+        "multi_admin_count": totals["multi_admin_count"],
+        "period_events_count": len(period_events),
+        "regions_count": len(geo),
+    }
+
+
+def _build_mou_agreements_monitor(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    """Build the weekly MOU & International Agreements Monitor."""
+    insights = projects_intelligence_insights(session)
+    verified_projects = _verified_projects_list(session)
+    projects_by_id = {p.id: p for p in verified_projects if p.id is not None}
+
+    mou_projects = [
+        p
+        for p in verified_projects
+        if p.commitment_kind in {"mou", "bilateral_agreement"}
+        or p.status in {"mou_signed", "mou_expired"}
+    ]
+    mou_ids = {p.id for p in mou_projects if p.id is not None}
+    mou_fin = aggregate_financials_deduplicated(session, mou_projects)
+    mou_announced_ngn = float(mou_fin["by_stage"].get("announced_investment", 0.0) or 0.0)
+
+    approaching = insights.get("mous_approaching_expiry", [])
+    expired = insights.get("expired_mous", [])
+    intl_partnerships = insights.get("international_partnerships", [])
+    multi_companies = insights.get("multi_project_companies", [])
+
+    # MOU-to-project conversions among verified records
+    conversion_rows: list[tuple[ProjectRelation, GovernmentProject, GovernmentProject]] = []
+    raw_conversions = list(
+        session.exec(
+            select(ProjectRelation)
+            .where(ProjectRelation.relation_kind == "converted_to_project")
+            .order_by(desc(ProjectRelation.created_at), desc(ProjectRelation.id))
+        )
+    )
+    for rel in raw_conversions:
+        src = projects_by_id.get(rel.source_project_id)
+        tgt = projects_by_id.get(rel.target_project_id)
+        if src is not None and tgt is not None:
+            conversion_rows.append((rel, src, tgt))
+
+    # Non-binding partner disclosures across MOUs / bilateral agreements and non-binding org roles
+    non_binding_roles: list[tuple[ProjectOrganizationRole, GovernmentProject, Institution]] = []
+    if verified_projects:
+        inst_rows = {
+            i.id: i for i in session.exec(select(Institution)) if i.id is not None
+        }
+        org_roles = list(
+            session.exec(
+                select(ProjectOrganizationRole)
+                .where(
+                    ProjectOrganizationRole.project_id.in_(sorted(projects_by_id)),
+                    sa.or_(
+                        ProjectOrganizationRole.is_binding_contract.is_(False),
+                        ProjectOrganizationRole.role == "mou_partner",
+                    ),
+                )
+                .order_by(desc(ProjectOrganizationRole.id))
+            )
+        )
+        for role_row in org_roles:
+            proj = projects_by_id.get(role_row.project_id)
+            inst = inst_rows.get(role_row.institution_id)
+            if proj is not None and inst is not None and (
+                proj.id in mou_ids or role_row.role == "mou_partner"
+            ):
+                non_binding_roles.append((role_row, proj, inst))
+
+    reg_ids = {p.region_id for p in mou_projects if p.region_id is not None}
+    regions = (
+        {
+            r.id: r
+            for r in session.exec(select(AdminRegion).where(AdminRegion.id.in_(list(reg_ids))))
+            if r.id is not None
+        }
+        if reg_ids
+        else {}
+    )
+
+    period_events = _query_period_project_events(
+        session,
+        period_start=period_start,
+        period_end=period_end,
+        project_ids=mou_ids,
+        limit=15,
+    )
+
+    _render_kpis(
+        pdf,
+        [
+            ("MOU / Bilateral", len(mou_projects)),
+            ("Expiring <=90d", len(approaching)),
+            ("Expired MOUs", len(expired)),
+            ("Conversions", len(conversion_rows)),
+            ("Intl. Partners", len(intl_partnerships)),
+        ],
+    )
+
+    # 1. Signed MOUs & Bilateral Agreements
+    _render_section_header(
+        pdf,
+        "1. Signed MOUs & Bilateral Agreements",
+        (
+            f"Deduplicated announced MOU volume: {_fmt_ngn(mou_announced_ngn, compact=True)} across "
+            f"{mou_fin['included_projects']} counting record(s) "
+            f"({mou_fin['excluded_projects']} converted/superseded excluded)."
+        ),
+    )
+    if mou_projects:
+        for proj in mou_projects[:12]:
+            reg = regions.get(proj.region_id) if proj.region_id else None
+            uid_prefix = f"[{proj.canonical_uid}] " if proj.canonical_uid else ""
+            binding_label = "Non-binding preliminary agreement"
+            if not proj.counts_toward_totals:
+                binding_label += " | Excluded from totals (converted/superseded)"
+            meta = (
+                f"Kind: {proj.commitment_kind.replace('_', ' ').title()}  |  "
+                f"Status: {proj.status.replace('_', ' ').upper()}  |  "
+                f"Signed: {_fmt_date(proj.signed_on)}  |  Expires: {_fmt_date(proj.mou_expires_on)}"
+            )
+            detail_parts = [binding_label, f"Sector: {proj.sector.replace('_', ' ').title()}"]
+            if reg:
+                detail_parts.append(f"Region: {reg.name}")
+            if proj.summary:
+                detail_parts.append(proj.summary)
+            _render_item_block(
+                pdf,
+                heading=f"{uid_prefix}{proj.title}",
+                meta=meta,
+                body=" | ".join(detail_parts),
+                citation=_fmt_citation(proj.source_name, proj.source_url, proj.signed_on or proj.announced_on),
+                status_color=_project_status_color(proj.status),
+            )
+    else:
+        _render_empty(pdf, "No verified MOUs or bilateral agreements recorded.")
+
+    # 2. Approaching Expiry Windows & Expired MOUs
+    _render_section_header(
+        pdf,
+        "2. Approaching Expiry Windows (<=90 Days) & Expired MOUs",
+        "Time-sensitive MOU sunset windows requiring renewal, conversion, or closure verification.",
+    )
+    expiry_rows: list[list[str]] = []
+    for item in approaching[:10]:
+        expiry_rows.append(
+            [
+                str(item.get("canonical_uid") or "-"),
+                str(item.get("title") or "-"),
+                _fmt_date(date.fromisoformat(item["mou_expires_on"])) if item.get("mou_expires_on") else "N/A",
+                f"Expiring in {item.get('days_remaining', '?')}d",
+            ]
+        )
+    for item in expired[:10]:
+        overdue_d = item.get("days_overdue")
+        window_txt = f"Expired ({overdue_d}d ago)" if overdue_d is not None else "Expired"
+        expiry_rows.append(
+            [
+                str(item.get("canonical_uid") or "-"),
+                str(item.get("title") or "-"),
+                _fmt_date(date.fromisoformat(item["mou_expires_on"])) if item.get("mou_expires_on") else "N/A",
+                window_txt,
+            ]
+        )
+    if expiry_rows:
+        _render_table(
+            pdf,
+            ["UID", "MOU / Agreement", "Expiry Date", "Window Status"],
+            expiry_rows,
+            [0.16, 0.46, 0.16, 0.22],
+        )
+    else:
+        _render_empty(pdf, "No MOUs are expiring within 90 days or recorded as expired.")
+
+    # 3. MOU-to-Project Conversions
+    _render_section_header(
+        pdf,
+        "3. MOU-to-Project Conversions",
+        "Documented conversions where a preliminary MOU transitioned into an implementation project (source MOU excluded from totals).",
+    )
+    if conversion_rows:
+        for rel, src, tgt in conversion_rows[:12]:
+            heading = (
+                f"[{src.canonical_uid or src.slug}] {src.title}  ->  "
+                f"[{tgt.canonical_uid or tgt.slug}] {tgt.title}"
+            )
+            meta = (
+                f"Source MOU Status: {src.status.replace('_', ' ').upper()} "
+                f"(counts_toward_totals={src.counts_toward_totals})  |  "
+                f"Target Project Status: {tgt.status.replace('_', ' ').upper()}"
+            )
+            _render_item_block(
+                pdf,
+                heading=heading,
+                meta=meta,
+                body=rel.notes,
+                citation=_fmt_citation(rel.source_name, rel.source_url, rel.created_at),
+                status_color=_EMERALD,
+            )
+    else:
+        _render_empty(pdf, "No verified MOU-to-project conversions recorded.")
+
+    # 4. Period MOU Status Events
+    _render_project_events_section(
+        pdf,
+        period_events,
+        projects_by_id,
+        title="4. Period MOU & Agreement Status Events",
+        subtitle="Status transitions and renewal/expiry developments on MOU and bilateral records during the period.",
+        empty_message="No MOU or bilateral status events logged within this reporting window.",
+    )
+
+    # 5. Non-Binding Partner Disclosures & International Partnerships
+    _render_section_header(
+        pdf,
+        "5. Non-Binding Partner Disclosures & International Partnerships",
+        "Distinguishes non-binding MOU counterparties from binding contracts; includes DFI, sovereign, and foreign government links.",
+    )
+    partner_rows: list[list[str]] = []
+    seen_pairs: set[tuple[int | None, int | None, str]] = set()
+    for role_row, proj, inst in non_binding_roles[:12]:
+        key = (proj.id, inst.id, role_row.role)
+        if key in seen_pairs:
+            continue
+        seen_pairs.add(key)
+        partner_rows.append(
+            [
+                inst.name,
+                proj.title,
+                role_row.role.replace("_", " ").title(),
+                "Binding" if role_row.is_binding_contract else "Non-binding MOU",
+            ]
+        )
+    for ip in intl_partnerships[:12]:
+        key = (ip.get("project_id"), ip.get("institution_id"), str(ip.get("role") or ""))
+        if key in seen_pairs:
+            continue
+        seen_pairs.add(key)
+        partner_rows.append(
+            [
+                f"{ip.get('institution_name')} ({ip.get('domicile_country_code') or ip.get('institution_kind')})",
+                str(ip.get("project_title") or "-"),
+                str(ip.get("role") or "-").replace("_", " ").title(),
+                "Binding" if ip.get("is_binding_contract") else "Non-binding",
+            ]
+        )
+    if partner_rows:
+        _render_table(
+            pdf,
+            ["Partner / Institution", "Agreement / Project", "Role", "Commitment Nature"],
+            partner_rows,
+            [0.30, 0.34, 0.18, 0.18],
+        )
+    else:
+        _render_empty(pdf, "No international or non-binding MOU partner disclosures recorded.")
+
+    if multi_companies:
+        total_binding = sum(c["binding_contracts_count"] for c in multi_companies)
+        total_mou_links = sum(c["mou_partnerships_count"] for c in multi_companies)
+        pdf.ensure_space(8)
+        pdf.set_x(pdf.l_margin)
+        pdf.set_font("Helvetica", size=8.5)
+        pdf.set_text_color(*_SLATE_600)
+        pdf.multi_cell(
+            pdf.epw,
+            4.2,
+            _pdf_safe(
+                f"Corporate counterparty distinction across {len(multi_companies)} multi-project company/consortium "
+                f"group(s): {total_binding} binding contract role(s) vs. {total_mou_links} non-binding MOU partnership link(s)."
+            ),
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+        pdf.set_y(pdf.get_y() + 2.5)
+
+    _render_project_methodology_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        extra_notes=[
+            (
+                "Partner disclosure boundary: listing an institution or company as an MOU partner "
+                "or bilateral counterparty reflects public signing records only and does not imply "
+                "binding procurement award or enforceable financial obligation."
+            ),
+        ],
+    )
+
+    return {
+        "mou_projects_count": len(mou_projects),
+        "bilateral_count": sum(1 for p in mou_projects if p.commitment_kind == "bilateral_agreement"),
+        "approaching_expiry_count": len(approaching),
+        "expired_mous_count": len(expired),
+        "conversions_count": len(conversion_rows),
+        "international_partnerships_count": len(intl_partnerships),
+        "non_binding_partner_disclosures": len(non_binding_roles),
+        "period_events_count": len(period_events),
+        "mou_announced_ngn": mou_announced_ngn,
+    }
+
+
+def _build_investment_commitments_report(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    """Build the monthly Investment Commitments & Financing Gap Report."""
+    insights = projects_intelligence_insights(session)
+    verified_projects = _verified_projects_list(session)
+    projects_by_id = {p.id: p for p in verified_projects if p.id is not None}
+
+    fin_agg = aggregate_financials_deduplicated(session, verified_projects)
+    by_stage = fin_agg["by_stage"]
+    announced_ngn = float(by_stage.get("announced_investment", 0.0) or 0.0)
+    pledged_ngn = float(by_stage.get("financing_pledged", 0.0) or 0.0)
+    secured_ngn = float(by_stage.get("financing_secured", 0.0) or 0.0)
+    confirmed_exp_ngn = float(by_stage.get("confirmed_expenditure", 0.0) or 0.0)
+    secured_ratio = round((secured_ngn / announced_ngn) * 100.0, 2) if announced_ngn > 0 else None
+
+    # Currency exposure across current financial items on counting verified projects
+    counting_ids = [p.id for p in verified_projects if p.counts_toward_totals and p.id is not None]
+    currency_stats: dict[str, dict[str, Any]] = {}
+    if counting_ids:
+        current_items = list(
+            session.exec(
+                select(ProjectFinancialItem).where(
+                    ProjectFinancialItem.project_id.in_(counting_ids),
+                    ProjectFinancialItem.is_current.is_(True),
+                )
+            )
+        )
+        for item in current_items:
+            ccy = (item.currency or "NGN").strip().upper() or "NGN"
+            bucket = currency_stats.setdefault(
+                ccy,
+                {
+                    "items_count": 0,
+                    "original_sum": 0.0,
+                    "ngn_sum": 0.0,
+                    "unconverted_count": 0,
+                },
+            )
+            bucket["items_count"] += 1
+            bucket["original_sum"] += float(item.amount_original or 0.0)
+            if item.amount_ngn_equivalent is None:
+                bucket["unconverted_count"] += 1
+            else:
+                bucket["ngn_sum"] = round(bucket["ngn_sum"] + float(item.amount_ngn_equivalent), 2)
+
+    period_events = _query_period_project_events(
+        session,
+        period_start=period_start,
+        period_end=period_end,
+        limit=15,
+    )
+
+    _render_kpis(
+        pdf,
+        [
+            ("Announced Inv.", _fmt_ngn(announced_ngn, compact=True)),
+            ("Pledged Fin.", _fmt_ngn(pledged_ngn, compact=True)),
+            ("Secured Fin.", _fmt_ngn(secured_ngn, compact=True)),
+            ("Confirmed Exp.", _fmt_ngn(confirmed_exp_ngn, compact=True)),
+            ("Secured / Ann.", f"{secured_ratio:.1f}%" if secured_ratio is not None else "N/A"),
+        ],
+    )
+
+    # 1. Deduplicated 9-Stage Commitment & Financing Gap Funnel
+    _render_section_header(
+        pdf,
+        "1. Deduplicated Commitment & Financing Gap Funnel",
+        (
+            f"Aggregated across {fin_agg['included_projects']} counting project(s) "
+            f"({fin_agg['excluded_projects']} child/superseded excluded; "
+            f"{fin_agg['unconverted_items_count']} unconverted FX item(s) omitted from NGN totals)."
+        ),
+    )
+    stage_labels = {
+        "announced_investment": "Announced Investment (Headline)",
+        "estimated_cost": "Estimated Project Cost",
+        "contract_award": "Contract Award Value",
+        "budget_allocation": "Budget Allocation",
+        "financing_pledged": "Financing Pledged",
+        "financing_secured": "Financing Secured (Financial Close)",
+        "released_disbursed": "Released / Disbursed",
+        "confirmed_expenditure": "Confirmed Expenditure",
+        "revised_cost": "Revised Project Cost",
+    }
+    stage_rows: list[list[str]] = []
+    for stage in FINANCIAL_STAGE_KINDS:
+        val = float(by_stage.get(stage, 0.0) or 0.0)
+        ratio_txt = f"{(val / announced_ngn) * 100.0:.1f}%" if announced_ngn > 0 and val > 0 else "-"
+        stage_rows.append(
+            [
+                stage_labels.get(stage, stage.replace("_", " ").title()),
+                _fmt_ngn(val, compact=False),
+                _fmt_ngn(val, compact=True),
+                ratio_txt,
+            ]
+        )
+    _render_table(
+        pdf,
+        ["Commitment Stage", "Deduplicated NGN", "Compact", "vs. Announced"],
+        stage_rows,
+        [0.38, 0.28, 0.16, 0.18],
+    )
+    if announced_ngn > 0:
+        gap_ngn = max(0.0, announced_ngn - secured_ngn)
+        pdf.ensure_space(8)
+        pdf.set_x(pdf.l_margin)
+        pdf.set_font("Helvetica", size=8.5)
+        pdf.set_text_color(*_AMBER_TEXT if gap_ngn > 0 else _EMERALD)
+        pdf.multi_cell(
+            pdf.epw,
+            4.2,
+            _pdf_safe(
+                f"Financing conversion gap (Announced minus Secured): {_fmt_ngn(gap_ngn, compact=True)} "
+                f"| Pledged vs. Announced: {(pledged_ngn / announced_ngn) * 100.0:.1f}% "
+                f"| Confirmed Exp. vs. Secured: "
+                f"{(confirmed_exp_ngn / secured_ngn) * 100.0:.1f}%"
+                if secured_ngn > 0
+                else (
+                    f"Financing conversion gap (Announced minus Secured): {_fmt_ngn(gap_ngn, compact=True)} "
+                    f"| Pledged vs. Announced: {(pledged_ngn / announced_ngn) * 100.0:.1f}%"
+                )
+            ),
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+        pdf.set_y(pdf.get_y() + 2.5)
+
+    # 2. Sector-by-Sector Deduplicated Breakdown
+    _render_section_header(
+        pdf,
+        "2. Sector-by-Sector Deduplicated Commitments",
+        "Each sector row uses aggregate_financials_deduplicated to exclude child sub-lots and converted MOUs.",
+    )
+    projects_by_sector: dict[str, list[GovernmentProject]] = defaultdict(list)
+    for proj in verified_projects:
+        projects_by_sector[(proj.sector or "unspecified").strip().lower()].append(proj)
+    if projects_by_sector:
+        sector_rows: list[list[str]] = []
+        sector_entries: list[tuple[float, str, dict[str, Any]]] = []
+        for sector_key, sec_projs in projects_by_sector.items():
+            sec_agg = aggregate_financials_deduplicated(session, sec_projs)
+            sec_stage = sec_agg["by_stage"]
+            sort_amt = max(
+                float(sec_stage.get("announced_investment", 0.0) or 0.0),
+                float(sec_stage.get("financing_secured", 0.0) or 0.0),
+                float(sec_stage.get("estimated_cost", 0.0) or 0.0),
+            )
+            sector_entries.append((sort_amt, sector_key, sec_agg))
+        sector_entries.sort(key=lambda item: (-item[0], item[1]))
+        for _, sector_key, sec_agg in sector_entries[:15]:
+            sec_stage = sec_agg["by_stage"]
+            sector_rows.append(
+                [
+                    sector_key.replace("_", " ").title(),
+                    str(sec_agg["included_projects"]),
+                    _fmt_ngn(sec_stage.get("announced_investment"), compact=True),
+                    _fmt_ngn(sec_stage.get("financing_pledged"), compact=True),
+                    _fmt_ngn(sec_stage.get("financing_secured"), compact=True),
+                    _fmt_ngn(sec_stage.get("confirmed_expenditure"), compact=True),
+                ]
+            )
+        _render_table(
+            pdf,
+            ["Sector", "Counting", "Announced", "Pledged", "Secured", "Confirmed Exp."],
+            sector_rows,
+            [0.24, 0.10, 0.165, 0.165, 0.165, 0.165],
+        )
+    else:
+        _render_empty(pdf, "No verified sector commitment data available.")
+
+    # 3. Multi-Currency Exposure & FX Conservatism
+    _render_section_header(
+        pdf,
+        "3. Multi-Currency Exposure & Unconverted Ledger Items",
+        "Current ledger items grouped by original currency across counting verified projects.",
+    )
+    if currency_stats:
+        ccy_rows = [
+            [
+                ccy,
+                str(stats["items_count"]),
+                _fmt_currency_amount(stats["original_sum"], ccy, compact=True),
+                _fmt_ngn(stats["ngn_sum"], compact=True),
+                str(stats["unconverted_count"]),
+            ]
+            for ccy, stats in sorted(currency_stats.items(), key=lambda kv: (-kv[1]["ngn_sum"], kv[0]))
+        ]
+        _render_table(
+            pdf,
+            ["Currency", "Active Items", "Original Sum", "NGN Equivalent", "Unconverted"],
+            ccy_rows,
+            [0.14, 0.14, 0.28, 0.28, 0.16],
+        )
+    else:
+        _render_empty(pdf, "No current multi-currency ProjectFinancialItem rows recorded.")
+
+    # 4. Cost Revisions & Period Financing Updates
+    _render_section_header(
+        pdf,
+        "4. Cost & Award Ledger Revisions",
+        "Projects with two or more recorded cost/award financial items showing initial-to-latest variance.",
+    )
+    cost_revisions = insights.get("cost_revisions", [])
+    if cost_revisions:
+        for rev in cost_revisions[:10]:
+            delta_ngn = rev.get("delta_ngn")
+            delta_pct = rev.get("delta_pct")
+            delta_txt = (
+                f"{_fmt_ngn(delta_ngn, compact=True)} ({delta_pct:+.1f}%)"
+                if delta_ngn is not None and delta_pct is not None
+                else (_fmt_ngn(delta_ngn, compact=True) if delta_ngn is not None else "N/A")
+            )
+            uid_prefix = f"[{rev.get('canonical_uid')}] " if rev.get("canonical_uid") else ""
+            meta = (
+                f"Revisions: {rev.get('revision_count', 0)}  |  "
+                f"Initial: {_fmt_ngn(rev.get('initial_amount_ngn'), compact=True)}  |  "
+                f"Latest: {_fmt_ngn(rev.get('latest_amount_ngn'), compact=True)}  |  "
+                f"Delta: {delta_txt}"
+            )
+            _render_item_block(
+                pdf,
+                heading=f"{uid_prefix}{rev.get('title')}",
+                meta=meta,
+                body=f"Stages recorded: {', '.join(rev.get('stage_kinds') or [])}",
+                citation=_fmt_citation(rev.get("source_name"), rev.get("source_url")),
+                status_color=_AMBER_TEXT if (delta_ngn or 0) > 0 else _EMERALD,
+            )
+    else:
+        _render_empty(pdf, "No multi-revision cost or contract award histories recorded.")
+
+    _render_project_events_section(
+        pdf,
+        period_events,
+        projects_by_id,
+        title="5. Period Investment & Lifecycle Milestones",
+        subtitle="Verified project status transitions logged within this monthly reporting period.",
+        empty_message="No project status events recorded within this reporting period.",
+    )
+
+    _render_project_methodology_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        extra_notes=[
+            (
+                "Revision ledger discipline: when a project's financial figure for a stage is updated, "
+                "prior entries are marked is_current=False so only current ledger entries enter totals."
+            ),
+        ],
+    )
+
+    return {
+        "included_projects": fin_agg["included_projects"],
+        "excluded_projects": fin_agg["excluded_projects"],
+        "unconverted_items_count": fin_agg["unconverted_items_count"],
+        "by_stage": by_stage,
+        "secured_to_announced_ratio_pct": secured_ratio,
+        "sectors_count": len(projects_by_sector),
+        "currencies_count": len(currency_stats),
+        "cost_revisions_count": len(cost_revisions),
+        "period_events_count": len(period_events),
+    }
+
+
+def _build_commitment_followup_report(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    """Build the weekly Government Commitment Follow-Up & Stale Records Report."""
+    insights = projects_intelligence_insights(session)
+    verified_projects = _verified_projects_list(session)
+    projects_by_id = {p.id: p for p in verified_projects if p.id is not None}
+
+    overdue = insights.get("overdue_deadlines", [])
+    revised = insights.get("revised_deadlines", [])
+    info_gaps = insights.get("prolonged_info_gaps", [])
+    commissioned_not_ops = insights.get("commissioned_not_operational", [])
+
+    # Deduplicated financial exposure of overdue verified projects
+    overdue_ids = {r["id"] for r in overdue if r.get("id") is not None}
+    overdue_projects = [projects_by_id[pid] for pid in overdue_ids if pid in projects_by_id]
+    overdue_fin = aggregate_financials_deduplicated(session, overdue_projects)
+    overdue_est_cost = float(overdue_fin["by_stage"].get("estimated_cost", 0.0) or 0.0)
+
+    # Proactive monitoring runs on verified projects (period-filtered when bounds provided)
+    monitoring_runs = list(
+        session.exec(
+            select(ProjectMonitoringRun)
+            .join(GovernmentProject, ProjectMonitoringRun.project_id == GovernmentProject.id)
+            .where(
+                GovernmentProject.publication_status == "verified",
+                *_dt_or_dt_clauses(
+                    ProjectMonitoringRun.ran_at,
+                    ProjectMonitoringRun.ran_at,
+                    period_start,
+                    period_end,
+                ),
+            )
+            .order_by(desc(ProjectMonitoringRun.ran_at), desc(ProjectMonitoringRun.id))
+        )
+    )
+    outcome_counts: dict[str, int] = defaultdict(int)
+    for run in monitoring_runs:
+        outcome_counts[(run.outcome or "no_new_evidence").strip().lower()] += 1
+
+    period_events = _query_period_project_events(
+        session,
+        period_start=period_start,
+        period_end=period_end,
+        limit=15,
+    )
+
+    _render_kpis(
+        pdf,
+        [
+            ("Overdue Targets", len(overdue)),
+            ("Revised Dates", len(revised)),
+            ("Info Gaps >180d", len(info_gaps)),
+            ("Comm. Not Ops", len(commissioned_not_ops)),
+            ("Monitor Checks", len(monitoring_runs)),
+        ],
+    )
+
+    # 1. Overdue Completion Deadlines
+    _render_section_header(
+        pdf,
+        "1. Overdue Completion Deadlines",
+        (
+            f"Non-terminal verified projects past their effective completion target "
+            f"(deduplicated est. cost exposure: {_fmt_ngn(overdue_est_cost, compact=True)})."
+        ),
+    )
+    if overdue:
+        for item in overdue[:12]:
+            uid_prefix = f"[{item.get('canonical_uid')}] " if item.get("canonical_uid") else ""
+            meta = (
+                f"Status: {str(item.get('status') or '-').replace('_', ' ').upper()}  |  "
+                f"Target: {item.get('effective_completion_on') or 'N/A'}  |  "
+                f"Overdue: {item.get('days_overdue', 0)} day(s)"
+            )
+            body_parts = [f"Sector: {str(item.get('sector') or '-').replace('_', ' ').title()}"]
+            if item.get("region_name"):
+                body_parts.append(f"Region: {item['region_name']}")
+            if item.get("original_completion_on"):
+                body_parts.append(f"Original: {item['original_completion_on']}")
+            if item.get("revised_completion_on"):
+                body_parts.append(f"Revised: {item['revised_completion_on']}")
+            _render_item_block(
+                pdf,
+                heading=f"{uid_prefix}{item.get('title')}",
+                meta=meta,
+                body=" | ".join(body_parts),
+                citation=_fmt_citation(item.get("source_name"), item.get("source_url")),
+                status_color=_RED_TEXT,
+            )
+    else:
+        _render_empty(pdf, "No non-terminal verified projects are past their recorded completion deadline.")
+
+    # 2. Revised Completion Timelines
+    _render_section_header(
+        pdf,
+        "2. Revised Completion Timelines",
+        "Projects where the revised completion target differs from the originally announced deadline.",
+    )
+    if revised:
+        rev_rows = [
+            [
+                str(r.get("canonical_uid") or "-"),
+                str(r.get("title") or "-"),
+                str(r.get("original_completion_on") or "-"),
+                str(r.get("revised_completion_on") or "-"),
+                f"{int(r.get('slippage_days', 0)):+d}d",
+            ]
+            for r in revised[:15]
+        ]
+        _render_table(
+            pdf,
+            ["UID", "Project / Commitment", "Original", "Revised", "Slippage"],
+            rev_rows,
+            [0.16, 0.42, 0.14, 0.14, 0.14],
+        )
+    else:
+        _render_empty(pdf, "No revised completion timelines recorded.")
+
+    # 3. Prolonged Information Gaps (>180 Days) & Commissioned-Not-Operational
+    _render_section_header(
+        pdf,
+        "3. Prolonged Information Gaps (>180d) & Post-Commissioning Follow-Up",
+        "Absence of recent publicly available evidence does not imply project failure or abandonment.",
+    )
+    if info_gaps:
+        gap_rows: list[list[str]] = []
+        for g in info_gaps[:15]:
+            days_gap = g.get("days_since_last_verified") or g.get("days_since_announced")
+            last_ref = (
+                (g.get("last_verified_at") or "")[:10]
+                or g.get("announced_on")
+                or "Undated"
+            )
+            gap_rows.append(
+                [
+                    str(g.get("canonical_uid") or "-"),
+                    str(g.get("title") or "-"),
+                    str(g.get("status") or "-").replace("_", " ").title(),
+                    last_ref,
+                    f"{days_gap}d" if days_gap is not None else "N/A",
+                ]
+            )
+        _render_table(
+            pdf,
+            ["UID", "Project / Commitment", "Status", "Last Public Ref", "Gap"],
+            gap_rows,
+            [0.16, 0.40, 0.18, 0.14, 0.12],
+        )
+    else:
+        _render_empty(pdf, "No active verified commitments exhibit a >180-day public information gap.")
+
+    if commissioned_not_ops:
+        comm_rows = [
+            [
+                str(c.get("canonical_uid") or "-"),
+                str(c.get("title") or "-"),
+                str(c.get("region_name") or "-"),
+                str(c.get("sector") or "-").replace("_", " ").title(),
+            ]
+            for c in commissioned_not_ops[:10]
+        ]
+        _render_table(
+            pdf,
+            ["UID", "Commissioned (Pending Operational Status)", "Region", "Sector"],
+            comm_rows,
+            [0.16, 0.48, 0.18, 0.18],
+        )
+
+    # 4. Proactive Monitoring Outcomes & Period Status Events
+    _render_section_header(
+        pdf,
+        "4. Proactive Monitoring Outcomes",
+        "Audit ledger of scheduled project verification checks, including no_new_evidence outcomes.",
+    )
+    if monitoring_runs:
+        summary_txt = ", ".join(
+            f"{k.replace('_', ' ')}: {v}" for k, v in sorted(outcome_counts.items())
+        )
+        pdf.ensure_space(8)
+        pdf.set_x(pdf.l_margin)
+        pdf.set_font("Helvetica", size=8.5)
+        pdf.set_text_color(*_SLATE_600)
+        pdf.multi_cell(
+            pdf.epw,
+            4.2,
+            _pdf_safe(f"Period outcome distribution ({len(monitoring_runs)} run(s)): {summary_txt}."),
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+        pdf.set_y(pdf.get_y() + 2)
+
+        run_rows: list[list[str]] = []
+        for run in monitoring_runs[:15]:
+            proj = projects_by_id.get(run.project_id)
+            run_rows.append(
+                [
+                    _fmt_date(run.ran_at),
+                    proj.title if proj else f"Project #{run.project_id}",
+                    run.outcome.replace("_", " ").title(),
+                    str(run.sources_checked),
+                    _fmt_date(run.next_monitor_at),
+                ]
+            )
+        _render_table(
+            pdf,
+            ["Ran On", "Project / Commitment", "Outcome", "Sources", "Next Check"],
+            run_rows,
+            [0.14, 0.42, 0.18, 0.10, 0.16],
+        )
+    else:
+        _render_empty(pdf, "No proactive monitoring runs logged within this reporting window.")
+
+    _render_project_events_section(
+        pdf,
+        period_events,
+        projects_by_id,
+        title="5. Period Follow-Up Status Transitions",
+        subtitle="Verified lifecycle updates and milestone confirmations logged in the reporting period.",
+        empty_message="No project status events recorded within this reporting window.",
+    )
+
+    _render_project_methodology_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        extra_notes=[
+            (
+                "Neutral monitoring interpretation: a 'no_new_evidence' monitoring run confirms "
+                "that automated/manual public-source checks ran without uncovering new corroborating "
+                "disclosures; it carries no implication of project cancellation or misconduct."
+            ),
+        ],
+    )
+
+    return {
+        "overdue_deadlines_count": len(overdue),
+        "revised_deadlines_count": len(revised),
+        "prolonged_info_gaps_count": len(info_gaps),
+        "commissioned_not_operational_count": len(commissioned_not_ops),
+        "monitoring_runs_count": len(monitoring_runs),
+        "monitoring_outcomes": dict(outcome_counts),
+        "period_events_count": len(period_events),
+        "overdue_estimated_cost_ngn": overdue_est_cost,
+    }
+
+
 _BUILDERS = {
     "nigeria-government-brief": _build_nigeria_government_brief,
     "appointments-tracker": _build_appointments_tracker,
@@ -2491,6 +3742,10 @@ _BUILDERS = {
     "regulatory-policy-monitor": _build_regulatory_policy_monitor,
     "government-leadership-directory": _build_government_leadership_directory,
     "procurement-budget-monitor": _build_procurement_budget_monitor,
+    "projects-intelligence-report": _build_projects_intelligence_report,
+    "mou-agreements-monitor": _build_mou_agreements_monitor,
+    "investment-commitments-report": _build_investment_commitments_report,
+    "commitment-followup-report": _build_commitment_followup_report,
 }
 
 

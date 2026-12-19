@@ -1,0 +1,627 @@
+{% extends "base.html" %}
+
+{% macro fmt_ngn(val) -%}
+{%- if val is none -%}
+—
+{%- else -%}
+{%- set v = val | float -%}
+{%- if v == 0 -%}
+—
+{%- elif v >= 1000000000000 or v <= -1000000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000000) }}T
+{%- elif v >= 1000000000 or v <= -1000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000) }}B
+{%- elif v >= 1000000 or v <= -1000000 -%}
+₦{{ "%.1f"|format(v / 1000000) }}M
+{%- else -%}
+₦{{ "{:,.0f}".format(v) }}
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro fmt_ngn_zero(val) -%}
+{%- if val is none -%}
+₦0
+{%- else -%}
+{%- set v = val | float -%}
+{%- if v == 0 -%}
+₦0
+{%- else -%}
+{{ fmt_ngn(v) }}
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro impl_status_badge(status) -%}
+{%- set s = (status or 'announced') | lower -%}
+{%- if s in ['completed', 'commissioned', 'operational', 'delivering_benefits'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>{{ s | replace('_', ' ') }}
+</span>
+{%- elif s in ['under_implementation', 'in_progress', 'mobilisation', 'contract_awarded', 'financing_secured', 'partially_completed'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-sky-600"></span>{{ s | replace('_', ' ') }}
+</span>
+{%- elif s in ['delayed', 'suspended', 'awaiting_financing', 'awaiting_regulatory', 'mou_expired'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-amber-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>{{ s | replace('_', ' ') }}
+</span>
+{%- elif s in ['stalled', 'abandoned', 'cancelled'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-red-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-red-600"></span>{{ s | replace('_', ' ') }}
+</span>
+{%- else -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+  {{ s | replace('_', ' ') }}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro freshness_badge(days, verified_at=none) -%}
+{%- if days is not none -%}
+  {%- set d = days | int -%}
+  {%- if d > 180 -%}
+  <span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-900" title="Information freshness gap (>180 days since verification) — does not imply project abandonment">
+    Info gap &gt;180d
+  </span>
+  {%- elif d == 0 -%}
+  <span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-emerald-700" title="Record verified today">
+    Updated today
+  </span>
+  {%- else -%}
+  <span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-slate-600" title="Last verified {{ d }} day{{ '' if d == 1 else 's' }} ago">
+    Updated {{ d }}d ago
+  </span>
+  {%- endif -%}
+{%- elif verified_at -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+  Verified {{ verified_at.strftime('%d %b %Y') if verified_at.strftime is defined else verified_at }}
+</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
+  Freshness unrecorded
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}Projects &amp; Commitments Intelligence{% endblock %}
+
+{% block content %}
+{% set f = filters|default({}) %}
+{% set ins = insights|default({}) %}
+{% set ins_totals = ins.get('totals', {}) if ins is mapping else {} %}
+{% set ins_avs = ins.get('announced_vs_secured_financing', {}) if ins is mapping else {} %}
+{% set project_list = projects|default([]) %}
+{% set total_count = total|default(project_list|length) %}
+{% set current_view = (f.get('view') or 'all') | lower %}
+
+{% set announced_total = ins_avs.get('announced_ngn', ins.get('total_announced_ngn', ins.get('announced_ngn', ins.get('announced_investment_ngn', 0)))) %}
+{% set secured_total = ins_avs.get('secured_ngn', ins.get('total_secured_ngn', ins.get('secured_ngn', ins.get('financing_secured_ngn', 0)))) %}
+{% set active_impl = ins_totals.get('active_implementation_count', ins.get('active_implementation_count', ins.get('active_count', ins.get('active_projects_count', 0)))) %}
+{% set mous_only_cnt = (ins_totals.get('mous_count', ins.get('mous_count', 0)) or 0) | int %}
+{% set fdi_only_cnt = (ins_totals.get('fdi_count', ins.get('fdi_count', 0)) or 0) | int %}
+{% set mous_count = ins.get('mous_and_agreements_count', ins.get('mou_agreements_count', mous_only_cnt)) %}
+{% set overdue_cnt = (ins_totals.get('overdue_deadlines_count', ins.get('overdue_deadlines_count', 0)) or 0) | int %}
+{% set raw_mous_exp = ins.get('mous_expiring', none) %}
+{% if raw_mous_exp is not none %}
+  {% set mous_expiring_cnt = (raw_mous_exp|length if (raw_mous_exp is iterable and raw_mous_exp is not string and raw_mous_exp is not mapping) else (raw_mous_exp|int)) %}
+{% else %}
+  {% set mous_expiring_cnt = (ins.get('mous_approaching_expiry', [])|length) %}
+{% endif %}
+{% set followup_needed = overdue_cnt + mous_expiring_cnt %}
+{% set geo_list = (ins.get('geographic_concentration', []) or [])[:8] %}
+
+<!-- Page Header -->
+<div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+  <div class="max-w-3xl">
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+      Permanent Institutional Memory
+    </span>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+      Projects &amp; Commitments Intelligence
+    </h1>
+    <p class="mt-1.5 text-sm text-slate-600 leading-relaxed">
+      Persistent tracking of federal &amp; state infrastructure projects, MOUs, bilateral agreements, FDI pledges, and public contracts across administrations—so commitments, revisions, and attributed officeholders remain verifiable even after officials leave office.
+    </p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2 self-start shrink-0">
+    <a href="/finance" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+      Public Finance &amp; Budgets &rarr;
+    </a>
+    <a href="/ask?q=mou" class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 shadow-xs hover:bg-emerald-100 transition-colors">
+      Ask About MOUs &rarr;
+    </a>
+    <span class="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {{ total_count }} record{{ '' if total_count == 1 else 's' }}
+    </span>
+  </div>
+</div>
+
+<!-- 4 KPI Cards -->
+<section class="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Projects and commitments KPIs">
+  <!-- KPI 1: Announced vs Secured Financing -->
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Announced vs Secured</span>
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">NGN</span>
+    </div>
+    <p class="mt-2 text-xl sm:text-2xl font-bold tracking-tight tabular-nums text-slate-900">
+      {{ fmt_ngn_zero(announced_total) }}
+    </p>
+    <p class="mt-1 text-xs text-slate-600 tabular-nums">
+      Secured financing: <strong class="font-semibold text-emerald-700">{{ fmt_ngn_zero(secured_total) }}</strong>
+    </p>
+    <p class="mt-1 text-[11px] text-slate-400">Excludes child/superseded records</p>
+  </div>
+
+  <!-- KPI 2: Active Implementation -->
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Active Implementation</span>
+      <span class="h-2 w-2 rounded-full bg-emerald-600"></span>
+    </div>
+    <p class="mt-2 text-xl sm:text-2xl font-bold tracking-tight tabular-nums text-emerald-700">
+      {{ active_impl }}
+    </p>
+    <p class="mt-1 text-xs text-slate-600">
+      Projects in mobilisation, construction, or active delivery
+    </p>
+  </div>
+
+  <!-- KPI 3: MOUs & International Agreements -->
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">MOUs &amp; Agreements</span>
+      <span class="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800">Pledges</span>
+    </div>
+    <p class="mt-2 text-xl sm:text-2xl font-bold tracking-tight tabular-nums text-slate-900">
+      {{ mous_count }}
+    </p>
+    <p class="mt-1 text-xs text-slate-600">
+      Non-binding MOUs, bilateral accords &amp; FDI commitments
+    </p>
+  </div>
+
+  <!-- KPI 4: Deadlines / Follow-Up Needed -->
+  <div class="rounded-xl border {{ 'border-amber-300 bg-amber-50/40' if followup_needed > 0 else 'border-slate-200 bg-white' }} p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Deadlines / Follow-Up</span>
+      {% if followup_needed > 0 %}
+      <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-amber-800">
+        Attention
+      </span>
+      {% else %}
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+        On Track
+      </span>
+      {% endif %}
+    </div>
+    <p class="mt-2 text-xl sm:text-2xl font-bold tracking-tight tabular-nums text-slate-900">
+      {{ followup_needed }}
+    </p>
+    <p class="mt-1 text-xs {{ 'text-amber-900 font-medium' if followup_needed > 0 else 'text-slate-600' }} tabular-nums">
+      {{ overdue_cnt }} overdue deadline{{ '' if overdue_cnt == 1 else 's' }} &middot; {{ mous_expiring_cnt }} expiring MOU{{ '' if mous_expiring_cnt == 1 else 's' }}
+    </p>
+  </div>
+</section>
+
+<!-- Quick View Tabs -->
+{% set view_tabs = [
+  ('all', 'All'),
+  ('major', 'Major Projects'),
+  ('recent', 'Recent'),
+  ('mous', 'MOUs'),
+  ('investments', 'Investments'),
+  ('active', 'Active'),
+  ('completed', 'Completed'),
+  ('deadlines', 'Deadlines'),
+  ('followup', 'Needs Follow-Up')
+] %}
+<nav class="mt-6 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1" aria-label="Quick commitment views">
+  {% for v_key, v_label in view_tabs %}
+  <a
+    href="/projects?view={{ v_key }}"
+    class="shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors {{ 'border-emerald-700 bg-emerald-700 text-white shadow-xs' if current_view == v_key else 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:text-emerald-800' }}"
+  >
+    {{ v_label }}
+  </a>
+  {% endfor %}
+</nav>
+
+<!-- Multi-Filter Form -->
+<section class="mt-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs" aria-label="Filter projects and commitments">
+  <form action="/projects" method="get" class="space-y-3">
+    {% if current_view and current_view != 'all' %}
+    <input type="hidden" name="view" value="{{ current_view }}" />
+    {% endif %}
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+      <div class="lg:col-span-4">
+        <label for="proj-filter-q" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Keyword / UID / Title</label>
+        <input
+          id="proj-filter-q"
+          name="q"
+          type="search"
+          value="{{ f.get('q', '') }}"
+          placeholder="e.g. rail, Lagos-Calabar, NG-PRJ, solar MOU..."
+          class="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        />
+      </div>
+
+      <div class="lg:col-span-2">
+        <label for="proj-filter-state" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">State / Scope</label>
+        <select
+          id="proj-filter-state"
+          name="state"
+          class="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        >
+          <option value="">All States &amp; Federal</option>
+          {% for st in states|default([]) %}
+            {% set st_slug = st.slug if st.slug is defined else st.get('slug', '') %}
+            {% set st_name = st.name if st.name is defined else st.get('name', '') %}
+          <option value="{{ st_slug }}" {{ 'selected' if (f.get('state', '')|string) == (st_slug|string) else '' }}>{{ st_name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="lg:col-span-2">
+        <label for="proj-filter-sector" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Sector</label>
+        <select
+          id="proj-filter-sector"
+          name="sector"
+          class="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        >
+          <option value="">All Sectors</option>
+          {% for opt in sectors|default([]) %}
+            {% if opt is iterable and opt is not string %}
+              {% set val, label = opt[0], opt[1] %}
+            {% else %}
+              {% set val, label = opt, (opt | replace('_', ' ') | title) %}
+            {% endif %}
+          <option value="{{ val }}" {{ 'selected' if (f.get('sector', '')|string) == (val|string) else '' }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="lg:col-span-2">
+        <label for="proj-filter-kind" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Commitment Kind</label>
+        <select
+          id="proj-filter-kind"
+          name="commitment_kind"
+          class="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        >
+          <option value="">All Kinds</option>
+          {% for opt in commitment_kinds|default([]) %}
+            {% if opt is iterable and opt is not string %}
+              {% set val, label = opt[0], opt[1] %}
+            {% else %}
+              {% set val, label = opt, (opt | replace('_', ' ') | upper if opt in ['mou', 'ppp'] else (opt | replace('_', ' ') | title)) %}
+            {% endif %}
+          <option value="{{ val }}" {{ 'selected' if (f.get('commitment_kind', '')|string) == (val|string) else '' }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="lg:col-span-2">
+        <label for="proj-filter-status" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Status</label>
+        <select
+          id="proj-filter-status"
+          name="status"
+          class="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        >
+          <option value="">All Statuses</option>
+          {% for opt in statuses|default([]) %}
+            {% if opt is iterable and opt is not string %}
+              {% set val, label = opt[0], opt[1] %}
+            {% else %}
+              {% set val, label = opt, (opt | replace('_', ' ') | title) %}
+            {% endif %}
+          <option value="{{ val }}" {{ 'selected' if (f.get('status', '')|string) == (val|string) else '' }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+      <div class="lg:col-span-5">
+        <label for="proj-filter-institution" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Institution / MDA / Partner</label>
+        <select
+          id="proj-filter-institution"
+          name="institution_slug"
+          class="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        >
+          <option value="">All Institutions &amp; Partners</option>
+          {% for inst in institutions|default([]) %}
+            {% set inst_slug = inst.slug if inst.slug is defined else inst.get('slug', '') %}
+            {% set inst_name = inst.name if inst.name is defined else inst.get('name', '') %}
+          <option value="{{ inst_slug }}" {{ 'selected' if (f.get('institution_slug', '')|string) == (inst_slug|string) else '' }}>{{ inst_name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="lg:col-span-4">
+        <label for="proj-filter-admin" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Administration</label>
+        <select
+          id="proj-filter-admin"
+          name="administration"
+          class="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+        >
+          <option value="">All Administrations</option>
+          {% for opt in administrations|default([]) %}
+            {% if opt is iterable and opt is not string %}
+              {% set val, label = opt[0], opt[1] %}
+            {% else %}
+              {% set val, label = opt, opt %}
+            {% endif %}
+          <option value="{{ val }}" {{ 'selected' if (f.get('administration', '')|string) == (val|string) else '' }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="lg:col-span-3 flex items-center gap-2">
+        <button type="submit" class="flex-1 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Apply Filters
+        </button>
+        {% if f.get('q') or f.get('state') or f.get('sector') or f.get('commitment_kind') or f.get('status') or f.get('institution_slug') or f.get('administration') or (current_view and current_view != 'all') %}
+        <a href="/projects" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 transition-colors">
+          Reset
+        </a>
+        {% endif %}
+      </div>
+    </div>
+  </form>
+</section>
+
+<!-- Geographic Concentration Mini Bar Chart -->
+{% if geo_list %}
+{% set ns_geo = namespace(max_cnt=1) %}
+{% for g in geo_list %}
+  {% set g_cnt = (g.get('count', g.get('project_count', g.get('projects_count', 0))) if g is mapping else (g.count|default(0))) | int %}
+  {% if g_cnt > ns_geo.max_cnt %}
+    {% set ns_geo.max_cnt = g_cnt %}
+  {% endif %}
+{% endfor %}
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-xs" aria-label="Geographic concentration across states">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+    <div>
+      <h2 class="text-sm font-bold uppercase tracking-wider text-slate-800">Geographic Concentration (Top States)</h2>
+      <p class="text-xs text-slate-500">Select a state to inspect regional governance or filter commitments.</p>
+    </div>
+    <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+      Top {{ geo_list|length }}
+    </span>
+  </div>
+  <div class="mt-3.5 grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2.5">
+    {% for g in geo_list %}
+      {% set g_name = g.get('state_name', g.get('region_name', g.get('name', 'Unknown'))) if g is mapping else g.name %}
+      {% set g_slug = g.get('state_slug', g.get('region_slug', g.get('slug', ''))) if g is mapping else g.slug %}
+      {% set g_cnt = (g.get('count', g.get('project_count', g.get('projects_count', 0))) if g is mapping else (g.count|default(0))) | int %}
+      {% set g_val = g.get('total_ngn', g.get('announced_ngn', g.get('budgeted_ngn', none))) if g is mapping else none %}
+      {% set bar_pct = ((g_cnt / ns_geo.max_cnt) * 100) | round | int if ns_geo.max_cnt > 0 else 0 %}
+    <div class="space-y-1">
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-2 min-w-0">
+          {% if g_slug %}
+          <a href="/regions/{{ g_slug }}" class="font-semibold text-slate-800 hover:text-emerald-700 truncate">{{ g_name }}</a>
+          <a href="/projects?state={{ g_slug }}" class="shrink-0 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-800">Filter</a>
+          {% else %}
+          <span class="font-semibold text-slate-800 truncate">{{ g_name }}</span>
+          {% endif %}
+        </div>
+        <span class="shrink-0 tabular-nums text-slate-600">
+          <strong class="text-slate-900">{{ g_cnt }}</strong>{% if g_val %} &middot; {{ fmt_ngn(g_val) }}{% endif %}
+        </span>
+      </div>
+      <div class="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+        <div class="h-full rounded-full bg-emerald-600" style="width: {{ [100, [4, bar_pct]|max]|min }}%"></div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<!-- Project Cards Grid -->
+<section class="mt-6" aria-label="Tracked projects and commitments">
+  {% if project_list %}
+  <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+    {% for row in project_list %}
+      {% set p = row.project if (row is mapping and row.project is defined) else row %}
+      {% set reg = row.region if (row is mapping and row.region is defined) else none %}
+      {% set inst = row.institution if (row is mapping and row.institution is defined) else none %}
+      {% set reg_name = (reg.name if reg else none) or (row.region_name if (row is mapping and row.region_name is defined) else none) or (row.state_name if (row is mapping and row.state_name is defined) else none) or p.location_text %}
+      {% set reg_slug = (reg.slug if reg else none) or (row.region_slug if (row is mapping and row.region_slug is defined) else none) or (row.state_slug if (row is mapping and row.state_slug is defined) else none) %}
+      {% set inst_name = (inst.name if inst else none) or (row.institution_name if (row is mapping and row.institution_name is defined) else none) %}
+      {% set fin_map = (row.financials if (row is mapping and row.financials is defined) else (row.financial_summary if (row is mapping and row.financial_summary is defined) else {})) %}
+      {% set announced_val = (row.announced_ngn if (row is mapping and row.announced_ngn is defined) else none) or (fin_map.get('announced_investment') if fin_map is mapping else none) %}
+      {% set secured_val = (row.secured_ngn if (row is mapping and row.secured_ngn is defined) else none) or (fin_map.get('financing_secured') if fin_map is mapping else none) %}
+      {% set budget_val = (row.budget_ngn if (row is mapping and row.budget_ngn is defined) else none) or (fin_map.get('budget_allocation') if fin_map is mapping else none) or (fin_map.get('estimated_cost') if fin_map is mapping else none) or p.budgeted_ngn %}
+      {% set f_days = row.freshness_days if (row is mapping and row.freshness_days is defined) else (p.freshness_days if p.freshness_days is defined else none) %}
+      {% set off_cnt = row.officials_count if (row is mapping and row.officials_count is defined) else (row.attributed_officials_count if (row is mapping and row.attributed_officials_count is defined) else 0) %}
+      {% set deadline_dt = p.revised_completion_on or p.original_completion_on or p.expected_completion_on %}
+      {% set is_revised_dt = true if p.revised_completion_on else false %}
+
+      <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs hover:border-emerald-300 transition-colors flex flex-col justify-between">
+        <div>
+          <!-- Top Meta Row: Canonical UID + Commitment Kind -->
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {% if p.canonical_uid %}
+              <span class="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                {{ p.canonical_uid }}
+              </span>
+              {% endif %}
+              <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                {{ (p.commitment_kind or 'infrastructure') | replace('_', ' ') | upper if p.commitment_kind in ['mou', 'ppp'] else ((p.commitment_kind or 'infrastructure') | replace('_', ' ') | title) }}
+              </span>
+            </div>
+            {% if p.counts_toward_totals is defined and not p.counts_toward_totals %}
+            <span class="rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600" title="Subproject or superseded commitment — excluded from aggregate totals">
+              Sub / Superseded
+            </span>
+            {% endif %}
+          </div>
+
+          <!-- Title & Summary -->
+          <h2 class="mt-3 text-base font-bold leading-snug tracking-tight text-slate-900">
+            <a href="/projects/{{ p.slug }}" class="hover:text-emerald-700 transition-colors">
+              {{ p.title }}
+            </a>
+          </h2>
+          {% if inst_name %}
+          <p class="mt-0.5 text-xs font-medium text-slate-500">{{ inst_name }}</p>
+          {% endif %}
+          {% if p.summary %}
+          <p class="mt-2 line-clamp-2 text-xs leading-relaxed text-slate-600">{{ p.summary }}</p>
+          {% endif %}
+
+          <!-- Separate Implementation Status & Information Freshness Badges -->
+          <div class="mt-3 flex flex-wrap items-center gap-1.5">
+            {{ impl_status_badge(p.status) }}
+            {{ freshness_badge(f_days, p.last_verified_at) }}
+          </div>
+
+          <!-- Location & Administration -->
+          <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+            {% if reg_name %}
+            <span class="inline-flex items-center gap-1">
+              <span class="font-semibold text-slate-700">Location:</span>
+              {% if reg_slug %}
+              <a href="/regions/{{ reg_slug }}" class="font-medium text-emerald-700 hover:underline">{{ reg_name }}</a>
+              {% else %}
+              <span>{{ reg_name }}</span>
+              {% endif %}
+            </span>
+            {% endif %}
+            {% if p.administration_label %}
+            <span class="inline-flex items-center gap-1">
+              <span class="font-semibold text-slate-700">Admin:</span>
+              <span>{{ p.administration_label }}</span>
+            </span>
+            {% endif %}
+          </div>
+
+          <!-- Strict Financial Summary: Announced vs Secured vs Budget -->
+          <dl class="mt-3.5 grid grid-cols-3 gap-2 rounded-lg border border-slate-100 bg-slate-50/80 p-2.5 text-xs">
+            <div>
+              <dt class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Announced</dt>
+              <dd class="mt-0.5 font-semibold tabular-nums text-slate-900">{{ fmt_ngn(announced_val) }}</dd>
+            </div>
+            <div>
+              <dt class="text-[10px] font-semibold uppercase tracking-wider text-emerald-800">Secured</dt>
+              <dd class="mt-0.5 font-semibold tabular-nums text-emerald-700">{{ fmt_ngn(secured_val) }}</dd>
+            </div>
+            <div>
+              <dt class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Budget</dt>
+              <dd class="mt-0.5 font-semibold tabular-nums text-slate-900">{{ fmt_ngn(budget_val) }}</dd>
+            </div>
+          </dl>
+
+          <!-- Deadlines / MOU Expiry & Attributed Officials -->
+          <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+              {% if deadline_dt %}
+              <span>
+                Target:
+                <strong class="{{ 'text-amber-800' if is_revised_dt else 'text-slate-800' }}">
+                  {{ deadline_dt.strftime('%d %b %Y') if deadline_dt.strftime is defined else deadline_dt }}
+                </strong>
+                {% if is_revised_dt %}<span class="text-amber-700">(Revised)</span>{% endif %}
+              </span>
+              {% endif %}
+              {% if p.mou_expires_on %}
+              <span>
+                MOU Expiry:
+                <strong class="text-amber-800">{{ p.mou_expires_on.strftime('%d %b %Y') if p.mou_expires_on.strftime is defined else p.mou_expires_on }}</strong>
+              </span>
+              {% endif %}
+            </div>
+            <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 font-medium tabular-nums text-slate-700">
+              {{ off_cnt }} official{{ '' if off_cnt == 1 else 's' }}
+            </span>
+          </div>
+        </div>
+
+        <!-- Card Footer -->
+        <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+          <span class="text-slate-500 truncate">{{ p.sector | replace('_', ' ') | title }}</span>
+          <a href="/projects/{{ p.slug }}" class="shrink-0 font-semibold text-emerald-700 hover:text-emerald-800">
+            View intelligence record &rarr;
+          </a>
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+    <p class="text-sm font-semibold text-slate-800">No projects or commitments match your current filters.</p>
+    <p class="mt-1 text-xs text-slate-500">Try clearing one or more filters or switching back to the All Commitments view.</p>
+    <a href="/projects" class="mt-4 inline-flex items-center rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+      Reset All Filters
+    </a>
+  </div>
+  {% endif %}
+</section>
+
+<!-- Compact Insights & Observations Footer Panel -->
+{% set confirmed_facts = ins.get('confirmed_facts', []) %}
+{% set analytical_obs = ins.get('analytical_observations', []) %}
+{% set methodology = ins.get('methodology_and_limitations', []) %}
+<section class="mt-8 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Insights and methodological observations">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+    <h2 class="text-sm font-bold uppercase tracking-wider text-slate-800">Insights &amp; Observations</h2>
+    <span class="text-[11px] font-medium text-slate-500">Epistemic separation of verified facts, analytics &amp; scope limits</span>
+  </div>
+
+  <div class="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-5 text-xs">
+    <!-- Confirmed Facts -->
+    <div class="rounded-lg border border-emerald-100 bg-emerald-50/40 p-4">
+      <h3 class="font-bold uppercase tracking-wider text-emerald-900">Confirmed Facts</h3>
+      {% if confirmed_facts %}
+      <ul class="mt-2 space-y-1.5 text-slate-700 list-disc list-inside leading-relaxed">
+        {% for item in confirmed_facts %}
+        <li>{{ item }}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-2 text-slate-600 leading-relaxed">
+        Project records reflect documented announcements, signed agreements, budget appropriations, and attributed official tenures verified from public sources.
+      </p>
+      {% endif %}
+    </div>
+
+    <!-- Analytical Observations -->
+    <div class="rounded-lg border border-sky-100 bg-sky-50/40 p-4">
+      <h3 class="font-bold uppercase tracking-wider text-sky-900">Analytical Observations</h3>
+      {% if analytical_obs %}
+      <ul class="mt-2 space-y-1.5 text-slate-700 list-disc list-inside leading-relaxed">
+        {% for item in analytical_obs %}
+        <li>{{ item }}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-2 text-slate-600 leading-relaxed">
+        Announced investment pledges and preliminary MOUs are tracked separately from secured financing and binding procurement contracts to measure conversion across administrations.
+      </p>
+      {% endif %}
+    </div>
+
+    <!-- Methodology & Limitations -->
+    <div class="rounded-lg border border-slate-200 bg-slate-50 p-4">
+      <h3 class="font-bold uppercase tracking-wider text-slate-800">Methodology &amp; Limitations</h3>
+      {% if methodology is string %}
+      <p class="mt-2 text-slate-600 leading-relaxed">{{ methodology }}</p>
+      {% elif methodology %}
+      <ul class="mt-2 space-y-1.5 text-slate-600 list-disc list-inside leading-relaxed">
+        {% for item in methodology %}
+        <li>{{ item }}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-2 text-slate-600 leading-relaxed">
+        Child subprojects and superseded records are excluded from aggregate totals to prevent double-counting. An information freshness gap (&gt;180d) or a monitoring run with no new evidence does not imply abandonment.
+      </p>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}

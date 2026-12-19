@@ -421,6 +421,148 @@
       {% endif %}
     </section>
 
+    <!-- Projects & Commitments Portfolio -->
+    {% set proj_attrs = project_attributions|default([]) %}
+    {% set role_counts = namespace(
+      initiated=0,
+      announced=0,
+      signed=0,
+      supervised=0,
+      inherited=0,
+      completed=0,
+      unconfirmed=0
+    ) %}
+    {% for row in proj_attrs %}
+      {% set attr_obj = row.attr %}
+      {% set proj_obj = row.project %}
+      {% set r = (attr_obj.role|default('') if attr_obj is defined and attr_obj is not none else '') | lower %}
+      {% set st = (proj_obj.status|default('') if proj_obj is defined and proj_obj is not none else '') | lower %}
+      {% if r in ('initiated_by', 'proposed_by') %}
+        {% set role_counts.initiated = role_counts.initiated + 1 %}
+      {% elif r == 'announced_by' %}
+        {% set role_counts.announced = role_counts.announced + 1 %}
+      {% elif r in ('signed_by', 'approved_by', 'negotiated_by') %}
+        {% set role_counts.signed = role_counts.signed + 1 %}
+      {% elif r in ('supervised_by', 'implemented_by', 'executed_by', 'funded_by') %}
+        {% set role_counts.supervised = role_counts.supervised + 1 %}
+      {% elif r in ('inherited_by', 'amended_by') %}
+        {% set role_counts.inherited = role_counts.inherited + 1 %}
+      {% endif %}
+      {% if st in ('completed', 'commissioned', 'operational', 'delivering_benefits') or r == 'commissioned_by' %}
+        {% set role_counts.completed = role_counts.completed + 1 %}
+      {% elif st in ('status_unconfirmed', 'unconfirmed') %}
+        {% set role_counts.unconfirmed = role_counts.unconfirmed + 1 %}
+      {% endif %}
+    {% endfor %}
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-labelledby="projects-portfolio-heading">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Institutional Record</span>
+          <h2 id="projects-portfolio-heading" class="text-lg font-bold tracking-tight text-slate-900">Projects &amp; Commitments Portfolio</h2>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ proj_attrs|length }} commitment{{ '' if proj_attrs|length == 1 else 's' }}
+        </span>
+      </div>
+
+      {% if proj_attrs %}
+      <div class="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Role and status summary">
+        {% if role_counts.initiated > 0 %}
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">Initiated &middot; {{ role_counts.initiated }}</span>
+        {% endif %}
+        {% if role_counts.announced > 0 %}
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-700">Announced &middot; {{ role_counts.announced }}</span>
+        {% endif %}
+        {% if role_counts.signed > 0 %}
+        <span class="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-sky-800">Signed &middot; {{ role_counts.signed }}</span>
+        {% endif %}
+        {% if role_counts.supervised > 0 %}
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">Supervised &middot; {{ role_counts.supervised }}</span>
+        {% endif %}
+        {% if role_counts.inherited > 0 %}
+        <span class="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-700">Inherited &middot; {{ role_counts.inherited }}</span>
+        {% endif %}
+        {% if role_counts.completed > 0 %}
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">Completed &middot; {{ role_counts.completed }}</span>
+        {% endif %}
+        {% if role_counts.unconfirmed > 0 %}
+        <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-amber-800">Unconfirmed &middot; {{ role_counts.unconfirmed }}</span>
+        {% endif %}
+      </div>
+
+      <div class="mt-4 space-y-3">
+        {% set scope_labels = {
+          'historical_participation': 'Historical Participation',
+          'current_institutional_responsibility': 'Current Institutional Responsibility',
+          'documented_personal_accountability': 'Documented Personal Accountability'
+        } %}
+        {% for row in proj_attrs %}
+          {% set proj = row.project %}
+          {% set attr = row.attr %}
+          {% set proj_status = (proj.status|default('status_unconfirmed')) | lower %}
+          {% set attr_role = (attr.role|default('involved')) | lower %}
+          {% set scope_key = (attr.responsibility_scope|default('historical_participation')) | lower %}
+          {% set scope_label = scope_labels.get(scope_key, (scope_key | replace('_', ' ')) | title) %}
+          {% set admin_label = attr.administration_label or proj.administration_label %}
+          <article class="rounded-xl border border-slate-200 bg-slate-50/50 p-4 hover:border-emerald-300 hover:bg-white transition-colors">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  {% if proj.canonical_uid %}
+                  <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
+                    {{ proj.canonical_uid }}
+                  </span>
+                  {% endif %}
+                  <span class="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold capitalize text-slate-700">
+                    {{ (proj.commitment_kind|default('infrastructure')) | replace('_', ' ') }}
+                  </span>
+                  <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-800">
+                    {{ attr_role | replace('_', ' ') }}
+                  </span>
+                </div>
+                <h3 class="mt-2 text-sm font-bold text-slate-900">
+                  <a href="/projects/{{ proj.slug }}" class="hover:text-emerald-700 hover:underline">{{ proj.title }}</a>
+                </h3>
+              </div>
+              <span class="shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize {{ 'border-emerald-200 bg-emerald-50 text-emerald-800' if proj_status in ('completed', 'commissioned', 'operational', 'delivering_benefits') else ('border-sky-200 bg-sky-50 text-sky-800' if proj_status in ('under_implementation', 'mobilisation', 'contract_awarded', 'financing_secured', 'partially_completed', 'in_progress', 'procurement') else ('border-rose-200 bg-rose-50 text-rose-800' if proj_status in ('cancelled', 'abandoned') else ('border-amber-200 bg-amber-50 text-amber-800' if proj_status in ('delayed', 'suspended', 'stalled', 'mou_expired') else 'border-slate-200 bg-slate-100 text-slate-700'))) }}">
+                {{ proj_status | replace('_', ' ') }}
+              </span>
+            </div>
+
+            <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+              {% if attr.office_title_at_time %}
+              <span><strong class="font-semibold text-slate-800">Office at time:</strong> {{ attr.office_title_at_time }}</span>
+              {% endif %}
+              {% if admin_label %}
+              <span><strong class="font-semibold text-slate-800">Administration:</strong> {{ admin_label }}</span>
+              {% endif %}
+            </div>
+
+            <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+              <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-700">{{ scope_label }}</span>
+              {% if attr.event_date %}
+              <time class="tabular-nums">Date: {{ attr.event_date }}</time>
+              {% endif %}
+              {% if attr.source_name %}
+              <span>Source: {{ attr.source_name }}</span>
+              {% endif %}
+              {% if attr.source_url %}
+              <a href="{{ attr.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">Supporting Source &nearr;</a>
+              {% endif %}
+              <a href="/projects/{{ proj.slug }}" class="ml-auto font-semibold text-emerald-700 hover:underline">Project Dossier &rarr;</a>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="mt-3 text-xs text-slate-500">No documented government projects, MOUs, or capital commitments linked to this official yet.</p>
+      {% endif %}
+
+      <p class="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 leading-relaxed">
+        Portfolio reflects documented institutional involvement across administrations and persists after departure from office. Participation does not imply a simplified personal performance rating.
+      </p>
+    </section>
+
     <!-- 3. How They Are Connected -->
     <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
       {% set active_hops = max_hops|default(network.max_hops|default(1) if network else 1) %}

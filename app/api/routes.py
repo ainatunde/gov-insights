@@ -38,9 +38,16 @@ from app.models import (
     PartyMembership,
     Position,
     ProcurementAward,
+    ProjectMonitoringRun,
+    ProjectOfficialAttribution,
+    ProjectOrganizationRole,
+    ProjectRelation,
+    ProjectStatusEvent,
 )
 from app.people.succession import seat_coverage_summary, seat_timeline, vacant_seats
 from app.people.temporal import current_clause
+from app.projects.insights import projects_intelligence_insights
+from app.projects.registry import project_financial_breakdown
 from app.relationships.graph import ego_network, find_paths, shared_connections
 from app.reports.generator import REPORT_CATALOG, generate_report_pdf, required_feature_for_report
 from app.web.ratelimit import rate_limit
@@ -367,14 +374,28 @@ def api_search(q: str = Query(..., min_length=1), session: Session = Depends(get
     )
     institutions = list(session.exec(select(Institution).where(Institution.name.ilike(like)).limit(15)))
     regions = list(session.exec(select(AdminRegion).where(AdminRegion.name.ilike(like)).limit(15)))
+    projects = list(
+        session.exec(
+            select(GovernmentProject)
+            .where(
+                GovernmentProject.publication_status == "verified",
+                (GovernmentProject.title.ilike(like) | GovernmentProject.aliases_json.ilike(like)),
+            )
+            .limit(15)
+        )
+    )
     counts = {
         "officials": session.exec(select(func.count(Official.id))).one(),
         "institutions": session.exec(select(func.count(Institution.id))).one(),
+        "projects": session.exec(
+            select(func.count(GovernmentProject.id)).where(GovernmentProject.publication_status == "verified")
+        ).one(),
     }
     return {
         "officials": [o.model_dump() for o in officials],
         "institutions": [i.model_dump() for i in institutions],
         "regions": [r.model_dump() for r in regions],
+        "projects": [p.model_dump(mode="json") for p in projects],
         "totals": counts,
     }
 
@@ -455,6 +476,9 @@ class WatchlistCreatePayload(BaseModel):
     official_id: int | None = None
     institution_id: int | None = None
     region_id: int | None = None
+    project_id: int | None = None
+    sector: str | None = None
+    administration_label: str | None = None
     keyword: str | None = None
     email: str | None = None
     webhook_url: str | None = None
@@ -473,6 +497,9 @@ def api_create_watchlist(
             official_id=payload.official_id,
             institution_id=payload.institution_id,
             region_id=payload.region_id,
+            project_id=payload.project_id,
+            sector=payload.sector,
+            administration_label=payload.administration_label,
             keyword=payload.keyword,
             email=payload.email,
             webhook_url=payload.webhook_url,
@@ -485,6 +512,9 @@ def api_create_watchlist(
         "official_id": sub.official_id,
         "institution_id": sub.institution_id,
         "region_id": sub.region_id,
+        "project_id": sub.project_id,
+        "sector": sub.sector,
+        "administration_label": sub.administration_label,
         "keyword": sub.keyword,
         "digest_mode": sub.digest_mode,
         "active": sub.active,
@@ -623,3 +653,235 @@ def api_region_intelligence(slug: str, session: Session = Depends(get_session)):
     if profile is None:
         raise HTTPException(status_code=404, detail="Region not found")
     return profile
+
+
+@router.get("/projects/insights")
+def api_projects_insights(session: Session = Depends(get_session)):
+    return projects_intelligence_insights(session)
+
+
+@router.get("/projects")
+def api_projects_list(
+    q: str = Query(default=""),
+    state: str = Query(default=""),
+    lga: str = Query(default=""),
+    sector: str = Query(default=""),
+    commitment_kind: str = Query(default=""),
+    status: str = Query(default=""),
+    institution_slug: str = Query(default=""),
+    official_slug: str = Query(default=""),
+    administration: str = Query(default=""),
+    min_ngn: float | None = Query(default=None),
+    view: str = Query(default="all"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    stmt = select(GovernmentProject).where(GovernmentProject.publication_status == "verified")
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            GovernmentProject.title.ilike(like)
+            | GovernmentProject.aliases_json.ilike(like)
+            | GovernmentProject.canonical_uid.ilike(like)
+        )
+    if sector.strip():
+        stmt = stmt.where(GovernmentProject.sector == sector.strip().lower())
+    if commitment_kind.strip():
+        stmt = stmt.where(GovernmentProject.commitment_kind == commitment_kind.strip().lower())
+    if status.strip():
+        stmt = stmt.where(GovernmentProject.status == status.strip().lower())
+    if administration.strip():
+        stmt = stmt.where(GovernmentProject.administration_label.ilike(f"%{administration.strip()}%"))
+    if min_ngn is not None:
+        stmt = stmt.where(GovernmentProject.budgeted_ngn >= min_ngn)
+
+    region_filter = lga.strip() or state.strip()
+    if region_filter:
+        rids = _scope_region_ids(session, region_filter) or []
+        if not rids:
+            return {"count": 0, "total": 0, "items": []}
+        stmt = stmt.where(GovernmentProject.region_id.in_(rids))
+
+    if institution_slug.strip():
+        inst = session.exec(select(Institution).where(Institution.slug == institution_slug.strip())).first()
+        if not inst or inst.id is None:
+            return {"count": 0, "total": 0, "items": []}
+        role_pids = session.exec(
+            select(ProjectOrganizationRole.project_id).where(ProjectOrganizationRole.institution_id == inst.id)
+        ).all()
+        if role_pids:
+            stmt = stmt.where(
+                (GovernmentProject.institution_id == inst.id) | GovernmentProject.id.in_(list(role_pids))
+            )
+        else:
+            stmt = stmt.where(GovernmentProject.institution_id == inst.id)
+
+    if official_slug.strip():
+        off = session.exec(
+            select(Official).where(
+                Official.slug == official_slug.strip(),
+                Official.active == True,
+                Official.publication_status == "verified",
+            )
+        ).first()
+        if not off or off.id is None:
+            return {"count": 0, "total": 0, "items": []}
+        attr_pids = session.exec(
+            select(ProjectOfficialAttribution.project_id).where(ProjectOfficialAttribution.official_id == off.id)
+        ).all()
+        if attr_pids:
+            stmt = stmt.where(
+                (GovernmentProject.overseeing_official_id == off.id) | GovernmentProject.id.in_(list(attr_pids))
+            )
+        else:
+            stmt = stmt.where(GovernmentProject.overseeing_official_id == off.id)
+
+    view_key = view.strip().lower()
+    if view_key == "mous":
+        stmt = stmt.where(GovernmentProject.commitment_kind.in_(["mou", "bilateral_agreement"]))
+    elif view_key == "investments":
+        stmt = stmt.where(GovernmentProject.commitment_kind.in_(["fdi_commitment", "ppp"]))
+    elif view_key == "active":
+        stmt = stmt.where(
+            GovernmentProject.status.in_(
+                ["mobilisation", "under_implementation", "partially_completed", "in_progress", "contract_awarded"]
+            )
+        )
+    elif view_key == "completed":
+        stmt = stmt.where(
+            GovernmentProject.status.in_(["completed", "commissioned", "operational", "delivering_benefits"])
+        )
+    elif view_key == "major":
+        stmt = stmt.where(GovernmentProject.budgeted_ngn >= 50_000_000_000)
+
+    all_rows = list(session.exec(stmt.order_by(GovernmentProject.budgeted_ngn.desc(), GovernmentProject.id.desc())))
+    if view_key == "deadlines":
+        today = date.today()
+        all_rows = [
+            p
+            for p in all_rows
+            if (p.revised_completion_on or p.original_completion_on or p.expected_completion_on or p.mou_expires_on)
+            and p.status not in ("completed", "commissioned", "operational", "delivering_benefits", "cancelled", "abandoned", "mou_expired")
+            and (p.revised_completion_on or p.original_completion_on or p.expected_completion_on or p.mou_expires_on) >= today
+        ]
+    elif view_key == "followup":
+        all_rows = [
+            p
+            for p in all_rows
+            if p.status in ("proposed", "announced", "mou_signed", "delayed", "suspended", "status_unconfirmed", "stalled")
+        ]
+
+    total = len(all_rows)
+    page_rows = all_rows[offset : offset + limit]
+    return {"count": len(page_rows), "total": total, "items": [p.model_dump(mode="json") for p in page_rows]}
+
+
+@router.get("/projects/{slug}")
+def api_project_detail(slug: str, session: Session = Depends(get_session)):
+    proj = session.exec(
+        select(GovernmentProject).where(
+            GovernmentProject.slug == slug,
+            GovernmentProject.publication_status == "verified",
+        )
+    ).first()
+    if proj is None or proj.id is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    timeline = list(
+        session.exec(
+            select(ProjectStatusEvent)
+            .where(ProjectStatusEvent.project_id == proj.id)
+            .order_by(ProjectStatusEvent.event_date.desc(), ProjectStatusEvent.id.desc())
+        )
+    )
+    attr_rows = list(
+        session.exec(select(ProjectOfficialAttribution).where(ProjectOfficialAttribution.project_id == proj.id))
+    )
+    off_ids = [a.official_id for a in attr_rows]
+    off_map = (
+        {
+            o.id: o
+            for o in session.exec(
+                select(Official).where(
+                    Official.id.in_(off_ids),
+                    Official.active == True,
+                    Official.publication_status == "verified",
+                )
+            )
+        }
+        if off_ids
+        else {}
+    )
+    org_rows = list(
+        session.exec(select(ProjectOrganizationRole).where(ProjectOrganizationRole.project_id == proj.id))
+    )
+    inst_ids = [r.institution_id for r in org_rows]
+    inst_map = (
+        {i.id: i for i in session.exec(select(Institution).where(Institution.id.in_(inst_ids)))}
+        if inst_ids
+        else {}
+    )
+    rel_out = list(session.exec(select(ProjectRelation).where(ProjectRelation.source_project_id == proj.id)))
+    rel_in = list(session.exec(select(ProjectRelation).where(ProjectRelation.target_project_id == proj.id)))
+    runs = list(
+        session.exec(
+            select(ProjectMonitoringRun)
+            .where(ProjectMonitoringRun.project_id == proj.id)
+            .order_by(ProjectMonitoringRun.ran_at.desc())
+            .limit(10)
+        )
+    )
+    return {
+        "project": proj.model_dump(mode="json"),
+        "financials": project_financial_breakdown(session, proj.id),
+        "timeline": [t.model_dump(mode="json") for t in timeline],
+        "officials": [
+            {**a.model_dump(mode="json"), "official": off_map[a.official_id].model_dump(mode="json")}
+            for a in attr_rows
+            if a.official_id in off_map
+        ],
+        "organizations": [
+            {**r.model_dump(mode="json"), "institution": inst_map[r.institution_id].model_dump(mode="json")}
+            for r in org_rows
+            if r.institution_id in inst_map
+        ],
+        "related_projects": {
+            "outgoing": [r.model_dump(mode="json") for r in rel_out],
+            "incoming": [r.model_dump(mode="json") for r in rel_in],
+        },
+        "monitoring_runs": [m.model_dump(mode="json") for m in runs],
+    }
+
+
+@router.get("/projects/{slug}/timeline")
+def api_project_timeline(slug: str, session: Session = Depends(get_session)):
+    proj = session.exec(
+        select(GovernmentProject).where(
+            GovernmentProject.slug == slug,
+            GovernmentProject.publication_status == "verified",
+        )
+    ).first()
+    if proj is None or proj.id is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    rows = list(
+        session.exec(
+            select(ProjectStatusEvent)
+            .where(ProjectStatusEvent.project_id == proj.id)
+            .order_by(ProjectStatusEvent.event_date.desc(), ProjectStatusEvent.id.desc())
+        )
+    )
+    return {"slug": proj.slug, "canonical_uid": proj.canonical_uid, "events": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.get("/projects/{slug}/financials")
+def api_project_financials(slug: str, session: Session = Depends(get_session)):
+    proj = session.exec(
+        select(GovernmentProject).where(
+            GovernmentProject.slug == slug,
+            GovernmentProject.publication_status == "verified",
+        )
+    ).first()
+    if proj is None or proj.id is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"slug": proj.slug, "canonical_uid": proj.canonical_uid, **project_financial_breakdown(session, proj.id)}

@@ -1,0 +1,904 @@
+{% extends "base.html" %}
+
+{% macro fmt_ngn(val) -%}
+{%- if val is none -%}
+—
+{%- else -%}
+{%- set v = val | float -%}
+{%- if v >= 1000000000000 or v <= -1000000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000000) }}T
+{%- elif v >= 1000000000 or v <= -1000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000) }}B
+{%- elif v >= 1000000 or v <= -1000000 -%}
+₦{{ "%.1f"|format(v / 1000000) }}M
+{%- else -%}
+₦{{ "{:,.0f}".format(v) }}
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro fmt_orig_amount(amount, currency='NGN') -%}
+{%- if amount is none -%}
+—
+{%- else -%}
+{%- set v = amount | float -%}
+{%- set c = (currency or 'NGN') | upper -%}
+{%- if c == 'NGN' -%}
+{{ fmt_ngn(v) }}
+{%- else -%}
+  {%- if v >= 1000000000 or v <= -1000000000 -%}
+  {{ c }} {{ "%.2f"|format(v / 1000000000) }}B
+  {%- elif v >= 1000000 or v <= -1000000 -%}
+  {{ c }} {{ "%.2f"|format(v / 1000000) }}M
+  {%- else -%}
+  {{ c }} {{ "{:,.2f}".format(v) }}
+  {%- endif -%}
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro impl_status_badge(status) -%}
+{%- set s = (status or 'announced') | lower -%}
+{%- if s in ['completed', 'commissioned', 'operational', 'delivering_benefits'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-emerald-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>{{ s | replace('_', ' ') }}
+</span>
+{%- elif s in ['under_implementation', 'in_progress', 'mobilisation', 'contract_awarded', 'financing_secured', 'partially_completed'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-sky-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-sky-600"></span>{{ s | replace('_', ' ') }}
+</span>
+{%- elif s in ['delayed', 'suspended', 'awaiting_financing', 'awaiting_regulatory', 'mou_expired'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-amber-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>{{ s | replace('_', ' ') }}
+</span>
+{%- elif s in ['stalled', 'abandoned', 'cancelled'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-red-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-red-600"></span>{{ s | replace('_', ' ') }}
+</span>
+{%- else -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-slate-700">
+  {{ s | replace('_', ' ') }}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro freshness_badge(days, verified_at=none) -%}
+{%- if days is not none -%}
+  {%- set d = days | int -%}
+  {%- if d > 180 -%}
+  <span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-900" title="Data freshness gap exceeds 180 days; lack of recent press coverage does not imply abandonment">
+    Data Freshness: Info gap &gt;180d ({{ d }}d)
+  </span>
+  {%- elif d == 0 -%}
+  <span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2.5 py-0.5 text-xs font-medium text-emerald-700">
+    Data Freshness: Updated today
+  </span>
+  {%- else -%}
+  <span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium tabular-nums text-slate-700">
+    Data Freshness: Updated {{ d }}d ago
+  </span>
+  {%- endif -%}
+{%- elif verified_at -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+  Data Freshness: Verified {{ verified_at.strftime('%d %b %Y') if verified_at.strftime is defined else verified_at }}
+</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-500">
+  Data Freshness: Unrecorded
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro verification_badge(v_status) -%}
+{%- set vs = (v_status or 'official_claim') | lower -%}
+{%- if vs in ['independently_corroborated', 'verified_documentary'] -%}
+<span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+  {{ vs | replace('_', ' ') | title }}
+</span>
+{%- elif vs == 'conflicting' -%}
+<span class="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-800">
+  Conflicting
+</span>
+{%- elif vs == 'unverified' -%}
+<span class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+  Unverified
+</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+  Official Claim
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}{{ project.title }}{% endblock %}
+
+{% block content %}
+{% if alert_saved %}
+<div class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 shadow-xs" role="status">
+  Alert subscription saved. You will be notified of verified status changes, financing updates, or monitoring findings for {{ project.title }}.
+</div>
+{% endif %}
+{% if correction_saved %}
+<div class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 shadow-xs" role="status">
+  Correction submitted for editorial review. Thank you for contributing verifiable project evidence.
+</div>
+{% endif %}
+
+<!-- Breadcrumb -->
+<nav class="mb-4 flex flex-wrap items-center gap-2 text-xs text-slate-500" aria-label="Breadcrumb">
+  <a href="/" class="hover:text-emerald-700">Home</a>
+  <span>/</span>
+  <a href="/projects" class="hover:text-emerald-700">Projects &amp; Commitments</a>
+  <span>/</span>
+  <span class="font-medium text-slate-800 truncate">{{ project.title }}</span>
+</nav>
+
+<!-- Parse aliases safely without custom JSON filters -->
+{% if project.aliases is defined and project.aliases %}
+  {% set alias_list = project.aliases %}
+{% elif project.aliases_json is defined and project.aliases_json and project.aliases_json != '[]' %}
+  {% set raw_a = project.aliases_json.strip() %}
+  {% if raw_a.startswith('[') and raw_a.endswith(']') %}
+    {% set inner_a = raw_a[1:-1].strip() %}
+    {% set ns_a = namespace(items=[]) %}
+    {% for part in inner_a.split('",') %}
+      {% set cleaned = part.strip().strip('"').strip("'").strip() %}
+      {% if cleaned %}
+        {% set ns_a.items = ns_a.items + [cleaned] %}
+      {% endif %}
+    {% endfor %}
+    {% set alias_list = ns_a.items %}
+  {% else %}
+    {% set alias_list = [] %}
+  {% endif %}
+{% else %}
+  {% set alias_list = [] %}
+{% endif %}
+
+<!-- Header Card -->
+<section class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs">
+  <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
+    <div class="min-w-0 flex-1">
+      <div class="flex flex-wrap items-center gap-2">
+        {% if project.canonical_uid %}
+        <span class="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-700">
+          {{ project.canonical_uid }}
+        </span>
+        {% endif %}
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+          {{ (project.commitment_kind or 'infrastructure') | replace('_', ' ') | upper if project.commitment_kind in ['mou', 'ppp'] else ((project.commitment_kind or 'infrastructure') | replace('_', ' ') | title) }}
+        </span>
+        {% if project.sector %}
+        <span class="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs font-medium text-slate-600">
+          {{ project.sector | replace('_', ' ') | title }}
+        </span>
+        {% endif %}
+      </div>
+
+      <h1 class="mt-3 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">{{ project.title }}</h1>
+
+      {% if alias_list %}
+      <p class="mt-1.5 text-xs text-slate-500">
+        Also cited as: <span class="font-medium text-slate-700">{{ alias_list | join(' · ') }}</span>
+      </p>
+      {% endif %}
+
+      <!-- Separate Implementation Status & Data Freshness Badges -->
+      <div class="mt-3 flex flex-wrap items-center gap-2">
+        {{ impl_status_badge(project.status) }}
+        {{ freshness_badge(freshness_days|default(none), project.last_verified_at) }}
+      </div>
+
+      {% if project.counts_toward_totals is defined and not project.counts_toward_totals %}
+      <div class="mt-3 inline-flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900">
+        <span>Subproject / superseded — excluded from aggregate totals to prevent double-counting</span>
+      </div>
+      {% endif %}
+
+      {% if project.summary %}
+      <p class="mt-4 max-w-3xl text-sm leading-relaxed text-slate-700">{{ project.summary }}</p>
+      {% endif %}
+
+      <dl class="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-600">
+        {% if region or project.location_text %}
+        <div class="flex items-center gap-1.5">
+          <dt class="font-semibold text-slate-800">Location:</dt>
+          <dd>
+            {% if region %}
+              <a href="/regions/{{ region.slug }}" class="font-semibold text-emerald-700 hover:underline">{{ region.name }}</a>
+              {% if parent_state %} (<a href="/regions/{{ parent_state.slug }}" class="text-emerald-700 hover:underline">{{ parent_state.name }}</a>){% endif %}
+              {% if project.location_text %} · {{ project.location_text }}{% endif %}
+            {% else %}
+              {{ project.location_text }}
+            {% endif %}
+          </dd>
+        </div>
+        {% endif %}
+
+        {% if project.administration_label %}
+        <div class="flex items-center gap-1.5">
+          <dt class="font-semibold text-slate-800">Administration:</dt>
+          <dd>{{ project.administration_label }}</dd>
+        </div>
+        {% endif %}
+
+        {% if project.source_name %}
+        <div class="flex items-center gap-1.5">
+          <dt class="font-semibold text-slate-800">Primary Record:</dt>
+          <dd>
+            {% if project.source_url %}
+            <a href="{{ project.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ project.source_name }} &nearr;</a>
+            {% else %}
+            {{ project.source_name }}
+            {% endif %}
+          </dd>
+        </div>
+        {% endif %}
+      </dl>
+    </div>
+
+    {% if project.image_path or project.image_url %}
+    <figure class="lg:w-72 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+      <img
+        src="{{ project.image_path or project.image_url }}"
+        alt="{{ project.image_caption or project.title }}"
+        loading="lazy"
+        class="h-44 w-full object-cover"
+      />
+      {% if project.image_caption %}
+      <figcaption class="border-t border-slate-200 bg-white px-3 py-2 text-[11px] leading-snug text-slate-600">
+        {{ project.image_caption }}
+      </figcaption>
+      {% endif %}
+    </figure>
+    {% endif %}
+  </div>
+</section>
+
+<!-- Key Dates & Milestones Strip -->
+{% set orig_comp = project.original_completion_on or project.expected_completion_on %}
+{% set rev_comp = project.revised_completion_on %}
+<section class="mt-5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" aria-label="Key dates and milestones">
+  <div class="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+    <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Announced</p>
+    <p class="mt-1 text-sm font-bold tabular-nums text-slate-900">
+      {{ project.announced_on.strftime('%d %b %Y') if project.announced_on and project.announced_on.strftime is defined else (project.announced_on or '—') }}
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+    <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Signed</p>
+    <p class="mt-1 text-sm font-bold tabular-nums text-slate-900">
+      {{ project.signed_on.strftime('%d %b %Y') if project.signed_on and project.signed_on.strftime is defined else (project.signed_on or '—') }}
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+    <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Original Completion</p>
+    <p class="mt-1 text-sm font-bold tabular-nums text-slate-900">
+      {{ orig_comp.strftime('%d %b %Y') if orig_comp and orig_comp.strftime is defined else (orig_comp or '—') }}
+    </p>
+  </div>
+
+  <div class="rounded-xl border {{ 'border-amber-300 bg-amber-50/60' if rev_comp else 'border-slate-200 bg-white' }} px-4 py-3 shadow-xs">
+    <div class="flex items-center justify-between gap-1">
+      <p class="text-[11px] font-semibold uppercase tracking-wider {{ 'text-amber-800' if rev_comp else 'text-slate-500' }}">Revised Completion</p>
+      {% if rev_comp %}
+      <span class="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">Revised</span>
+      {% endif %}
+    </div>
+    <p class="mt-1 text-sm font-bold tabular-nums {{ 'text-amber-950' if rev_comp else 'text-slate-900' }}">
+      {{ rev_comp.strftime('%d %b %Y') if rev_comp and rev_comp.strftime is defined else (rev_comp or '—') }}
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs col-span-2 sm:col-span-1">
+    <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">MOU Expiry</p>
+    <p class="mt-1 text-sm font-bold tabular-nums text-slate-900">
+      {{ project.mou_expires_on.strftime('%d %b %Y') if project.mou_expires_on and project.mou_expires_on.strftime is defined else (project.mou_expires_on or '—') }}
+    </p>
+  </div>
+</section>
+
+<!-- Main Layout: Content + Sidebar -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Main Column -->
+  <div class="lg:col-span-8 space-y-6">
+
+    <!-- Financial Intelligence Ledger -->
+    {% set fin = financials|default({}) %}
+    {% set curr_by_stage = fin.get('current_by_stage', {}) if fin is mapping else {} %}
+    {% set revisions = fin.get('revisions', []) if fin is mapping else [] %}
+    {% set curr_totals = fin.get('currency_totals_ngn', {}) if fin is mapping else {} %}
+    {% set stage_defs = [
+      ('announced_investment', 'Announced Investment'),
+      ('estimated_cost', 'Estimated Cost'),
+      ('contract_award', 'Contract Award'),
+      ('budget_allocation', 'Budget Allocation'),
+      ('financing_pledged', 'Financing Pledged'),
+      ('financing_secured', 'Financing Secured'),
+      ('released_disbursed', 'Released / Disbursed'),
+      ('confirmed_expenditure', 'Confirmed Expenditure'),
+      ('revised_cost', 'Revised Cost')
+    ] %}
+    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Financial intelligence ledger">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">Financial Intelligence Ledger</h2>
+          <p class="text-xs text-slate-500">Nine distinct commitment stages preserving original currency, FX valuation, and verification status.</p>
+        </div>
+        {% if curr_totals %}
+        <div class="flex flex-wrap items-center gap-1.5">
+          {% for ccy, ngn_val in curr_totals.items() %}
+          <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">
+            {{ ccy }} &rarr; {{ fmt_ngn(ngn_val) }}
+          </span>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+
+      <div class="mt-4 overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+          <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+            <tr>
+              <th class="px-3 py-2.5">Financial Stage</th>
+              <th class="px-3 py-2.5 text-right">Original Amount</th>
+              <th class="px-3 py-2.5 text-right">FX Rate &amp; NGN Equiv.</th>
+              <th class="px-3 py-2.5">Valuation / FY</th>
+              <th class="px-3 py-2.5">Verification &amp; Source</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            {% for stage_key, stage_label in stage_defs %}
+              {% set item = curr_by_stage.get(stage_key) %}
+            <tr class="{{ 'bg-white hover:bg-slate-50/70' if item else 'bg-slate-50/30 text-slate-400' }}">
+              <td class="px-3 py-3 font-semibold {{ 'text-slate-900' if item else 'text-slate-500' }}">
+                {{ stage_label }}
+              </td>
+              {% if item %}
+              <td class="px-3 py-3 text-right font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                {{ fmt_orig_amount(item.amount_original, item.currency) }}
+                <span class="block text-[10px] font-normal text-slate-500">{{ item.currency }}</span>
+              </td>
+              <td class="px-3 py-3 text-right tabular-nums whitespace-nowrap">
+                {% if item.amount_ngn_equivalent is not none %}
+                <span class="font-semibold text-emerald-700">{{ fmt_ngn(item.amount_ngn_equivalent) }}</span>
+                {% else %}
+                <span class="text-amber-700 font-medium">FX unstated</span>
+                {% endif %}
+                {% if item.currency != 'NGN' and item.fx_rate_to_ngn %}
+                <span class="block text-[10px] text-slate-500">@ {{ "{:,.2f}".format(item.fx_rate_to_ngn|float) }}/{{ item.currency }}</span>
+                {% endif %}
+              </td>
+              <td class="px-3 py-3 tabular-nums text-slate-600 whitespace-nowrap">
+                <span>{{ item.valuation_date or '—' }}</span>
+                {% if item.fiscal_year %}
+                <span class="block text-[10px] text-slate-500">FY {{ item.fiscal_year }}</span>
+                {% endif %}
+              </td>
+              <td class="px-3 py-3">
+                <div class="flex flex-col items-start gap-1">
+                  {{ verification_badge(item.verification_status) }}
+                  {% if item.source_url %}
+                  <a href="{{ item.source_url }}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-medium text-emerald-700 hover:underline">
+                    {{ item.source_name }} &nearr;
+                  </a>
+                  {% else %}
+                  <span class="text-[11px] text-slate-500">{{ item.source_name }}</span>
+                  {% endif %}
+                </div>
+              </td>
+              {% else %}
+              <td class="px-3 py-3 text-right tabular-nums">—</td>
+              <td class="px-3 py-3 text-right tabular-nums">—</td>
+              <td class="px-3 py-3">—</td>
+              <td class="px-3 py-3 text-[11px] text-slate-400">Not recorded</td>
+              {% endif %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Collapsible Historical Revisions -->
+      {% set ns_rev = namespace(historical=[]) %}
+      {% for rev in revisions %}
+        {% set is_curr = rev.is_current if rev.is_current is defined else rev.get('is_current', true) %}
+        {% if not is_curr %}
+          {% set ns_rev.historical = ns_rev.historical + [rev] %}
+        {% endif %}
+      {% endfor %}
+      {% if ns_rev.historical %}
+      <details class="mt-4 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+        <summary class="cursor-pointer text-xs font-semibold text-slate-700 hover:text-emerald-800 select-none">
+          Historical Financial Revisions ({{ ns_rev.historical|length }} superseded record{{ '' if ns_rev.historical|length == 1 else 's' }})
+        </summary>
+        <ul class="mt-3 space-y-2 border-t border-slate-200 pt-3 text-xs">
+          {% for h in ns_rev.historical %}
+          <li class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2">
+            <div>
+              <span class="font-semibold text-slate-800">{{ h.stage_kind | replace('_', ' ') | title }}</span>
+              <span class="mx-1.5 text-slate-300">&middot;</span>
+              <span class="tabular-nums font-medium text-slate-900">{{ fmt_orig_amount(h.amount_original, h.currency) }}</span>
+              {% if h.amount_ngn_equivalent is not none %}
+              <span class="text-slate-500 tabular-nums">({{ fmt_ngn(h.amount_ngn_equivalent) }})</span>
+              {% endif %}
+              {% if h.valuation_date %}
+              <span class="ml-1.5 text-[11px] text-slate-500 tabular-nums">as of {{ h.valuation_date }}</span>
+              {% endif %}
+            </div>
+            <div class="flex items-center gap-2">
+              {{ verification_badge(h.verification_status) }}
+              {% if h.source_url %}
+              <a href="{{ h.source_url }}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-medium text-emerald-700 hover:underline">{{ h.source_name }} &nearr;</a>
+              {% else %}
+              <span class="text-[11px] text-slate-500">{{ h.source_name }}</span>
+              {% endif %}
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+    </section>
+
+    <!-- Chronological Development Timeline -->
+    {% set event_list = timeline|default([]) %}
+    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Chronological development timeline">
+      <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">Chronological Development Timeline</h2>
+          <p class="text-xs text-slate-500">Immutable lifecycle transitions, corroboration status, and reporting origin trail.</p>
+        </div>
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+          {{ event_list|length }} event{{ '' if event_list|length == 1 else 's' }}
+        </span>
+      </div>
+
+      {% if event_list %}
+      <ol class="mt-4 space-y-4 border-l-2 border-emerald-200 pl-4 ml-1.5">
+        {% for row in event_list %}
+          {% set ev = row.event if (row is mapping and row.event is defined) else row %}
+        <li class="relative">
+          <span class="absolute -left-[22px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-600 ring-1 ring-emerald-200"></span>
+          <div class="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-700">
+                  {{ (ev.event_kind or 'status_change') | replace('_', ' ') }}
+                </span>
+                {% if ev.from_status or ev.to_status %}
+                <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                  {% if ev.from_status %}{{ ev.from_status | replace('_', ' ') }} &rarr; {% endif %}<strong class="text-slate-900">{{ (ev.to_status or '') | replace('_', ' ') }}</strong>
+                </span>
+                {% endif %}
+                {{ verification_badge(ev.verification_status) }}
+              </div>
+              <time class="text-[11px] font-medium tabular-nums text-slate-500">
+                {% if ev.event_date %}
+                  {{ ev.event_date.strftime('%d %b %Y') if ev.event_date.strftime is defined else ev.event_date }}
+                {% elif ev.published_at %}
+                  {{ ev.published_at.strftime('%d %b %Y') if ev.published_at.strftime is defined else ev.published_at }}
+                {% endif %}
+              </time>
+            </div>
+
+            <h3 class="mt-2 text-sm font-bold text-slate-900">{{ ev.title }}</h3>
+            {% if ev.summary %}
+            <p class="mt-1 text-xs leading-relaxed text-slate-700">{{ ev.summary }}</p>
+            {% endif %}
+            {% if ev.excerpt %}
+            <blockquote class="mt-2 border-l-2 border-slate-300 pl-3 text-xs italic text-slate-600">
+              &ldquo;{{ ev.excerpt }}&rdquo;
+            </blockquote>
+            {% endif %}
+
+            <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              {% if ev.reporting_origin_key %}
+              <span class="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-600">
+                Origin: {{ ev.reporting_origin_key }}
+              </span>
+              {% else %}
+              <span></span>
+              {% endif %}
+              {% if ev.source_url %}
+              <a href="{{ ev.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">
+                {{ ev.source_name|default('Source') }} &nearr;
+              </a>
+              {% elif ev.source_name %}
+              <span>Source: {{ ev.source_name }}</span>
+              {% endif %}
+            </div>
+          </div>
+        </li>
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="mt-4 text-xs text-slate-500">No lifecycle status events recorded yet.</p>
+      {% endif %}
+    </section>
+
+    <!-- Attributed Officials (Permanent Record Surviving Departure from Office) -->
+    {% set official_list = officials|default([]) %}
+    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Attributed officials">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">Attributed Officials</h2>
+          <p class="text-xs text-slate-500">Permanent attribution record with office-at-time snapshots preserved across political transitions.</p>
+        </div>
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+          {{ official_list|length }} official{{ '' if official_list|length == 1 else 's' }}
+        </span>
+      </div>
+
+      {% if official_list %}
+      <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+        {% for row in official_list %}
+          {% set attr = row.attr if (row is mapping and row.attr is defined) else (row.attribution if (row is mapping and row.attribution is defined) else row) %}
+          {% set off = row.official if (row is mapping and row.official is defined) else none %}
+          {% set inst = row.institution if (row is mapping and row.institution is defined) else none %}
+          {% set off_slug = off.slug if off else (row.official_slug if row is mapping and row.official_slug is defined else '') %}
+          {% set off_name = off.name if off else (row.official_name if row is mapping and row.official_name is defined else 'Official') %}
+          {% set inst_name = inst.name if inst else (row.institution_name if row is mapping and row.institution_name is defined else none) %}
+          {% set scope_val = (attr.responsibility_scope or 'historical_participation') | lower %}
+        <article class="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between">
+          <div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              {% if off_slug %}
+              <a href="/officials/{{ off_slug }}" class="text-sm font-bold text-slate-900 hover:text-emerald-700">
+                {{ off_name }}
+              </a>
+              {% else %}
+              <span class="text-sm font-bold text-slate-900">{{ off_name }}</span>
+              {% endif %}
+              <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                {{ (attr.role or 'attributed') | replace('_', ' ') | title }}
+              </span>
+            </div>
+
+            {% if attr.office_title_at_time %}
+            <p class="mt-1 text-xs font-medium text-slate-700">
+              {{ attr.office_title_at_time }}{% if inst_name %} · {{ inst_name }}{% endif %}
+            </p>
+            {% elif inst_name %}
+            <p class="mt-1 text-xs font-medium text-slate-700">{{ inst_name }}</p>
+            {% endif %}
+
+            <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+              {% if attr.administration_label %}
+              <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-700">
+                {{ attr.administration_label }}
+              </span>
+              {% endif %}
+              <span class="rounded border {{ 'border-emerald-200 bg-emerald-50 text-emerald-800' if scope_val == 'current_institutional_responsibility' else ('border-amber-200 bg-amber-50 text-amber-800' if scope_val == 'documented_personal_accountability' else 'border-slate-200 bg-white text-slate-600') }} px-2 py-0.5 font-medium">
+                {{ scope_val | replace('_', ' ') | title }}
+              </span>
+            </div>
+          </div>
+
+          <div class="mt-3 pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span class="tabular-nums">
+              {% if attr.event_date %}{{ attr.event_date.strftime('%d %b %Y') if attr.event_date.strftime is defined else attr.event_date }}{% endif %}
+            </span>
+            {% if attr.source_url %}
+            <a href="{{ attr.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ attr.source_name|default('Source') }} &nearr;</a>
+            {% elif attr.source_name %}
+            <span>{{ attr.source_name }}</span>
+            {% endif %}
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="mt-4 text-xs text-slate-500">No officials formally attributed to this record yet.</p>
+      {% endif %}
+    </section>
+
+    <!-- Participating Companies, DFIs & Government Partners -->
+    {% set org_list = organizations|default([]) %}
+    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Participating organizations and partners">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">Participating Companies, DFIs &amp; Government Partners</h2>
+          <p class="text-xs text-slate-500">Binding contracts distinguished explicitly from preliminary, non-binding MOUs.</p>
+        </div>
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+          {{ org_list|length }} partner{{ '' if org_list|length == 1 else 's' }}
+        </span>
+      </div>
+
+      {% if org_list %}
+      <div class="mt-4 space-y-3">
+        {% for row in org_list %}
+          {% set org_role = row['role'] if (row is mapping and 'role' in row and row['role'] is not string) else (row['organization_role'] if (row is mapping and 'organization_role' in row) else row) %}
+          {% set inst = row['institution'] if (row is mapping and 'institution' in row) else none %}
+          {% set inst_slug = inst.slug if inst else (row.institution_slug if row is mapping and row.institution_slug is defined else '') %}
+          {% set inst_name = inst.name if inst else (row.institution_name if row is mapping and row.institution_name is defined else 'Partner Organization') %}
+          {% set is_binding = org_role.is_binding_contract if org_role.is_binding_contract is defined else false %}
+        <div class="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              {% if inst_slug %}
+              <a href="/institutions/{{ inst_slug }}" class="text-sm font-bold text-slate-900 hover:text-emerald-700">{{ inst_name }}</a>
+              {% else %}
+              <span class="text-sm font-bold text-slate-900">{{ inst_name }}</span>
+              {% endif %}
+              <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <span class="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                  {{ (org_role.role or 'partner') | replace('_', ' ') | title }}
+                </span>
+                {% if is_binding %}
+                <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                  Binding Contract
+                </span>
+                {% else %}
+                <span class="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                  Preliminary MOU / Non-Binding
+                </span>
+                {% endif %}
+                {% if org_role.share_pct is defined and org_role.share_pct is not none %}
+                <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] tabular-nums text-slate-600">
+                  {{ "%.1f"|format(org_role.share_pct|float) }}% share
+                </span>
+                {% endif %}
+              </div>
+            </div>
+            {% if org_role.source_url %}
+            <a href="{{ org_role.source_url }}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-medium text-emerald-700 hover:underline">{{ org_role.source_name|default('Source') }} &nearr;</a>
+            {% elif org_role.source_name %}
+            <span class="text-[11px] text-slate-500">{{ org_role.source_name }}</span>
+            {% endif %}
+          </div>
+          {% if org_role.notes %}
+          <p class="mt-2 text-xs text-slate-600 leading-relaxed">{{ org_role.notes }}</p>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="mt-4 text-xs text-slate-500">No participating companies, DFIs, or government partners linked yet.</p>
+      {% endif %}
+    </section>
+
+    <!-- Related Agreements & Projects -->
+    {% set rel_map = related_projects|default({}) %}
+    {% set rel_sources = rel_map.get('sources', []) if rel_map is mapping else (rel_map.sources|default([])) %}
+    {% set rel_targets = rel_map.get('targets', []) if rel_map is mapping else (rel_map.targets|default([])) %}
+    {% if rel_sources or rel_targets %}
+    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Related agreements and projects">
+      <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">Related Agreements &amp; Projects</h2>
+          <p class="text-xs text-slate-500">Parent programmes, subproject phases, MOU conversions, amendments, and supersessions.</p>
+        </div>
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+          {{ (rel_sources|length) + (rel_targets|length) }} link{{ '' if ((rel_sources|length) + (rel_targets|length)) == 1 else 's' }}
+        </span>
+      </div>
+
+      <div class="mt-4 space-y-2.5">
+        {% for entry in rel_sources %}
+          {% set rel = entry.rel if (entry is mapping and entry.rel is defined) else (entry.relation if (entry is mapping and entry.relation is defined) else entry) %}
+          {% set rp = entry.project if (entry is mapping and entry.project is defined) else (entry.source_project if (entry is mapping and entry.source_project is defined) else none) %}
+          {% set rp_slug = rp.slug if rp else (entry.slug if entry is mapping and entry.slug is defined else '') %}
+          {% set rp_title = rp.title if rp else (entry.title if entry is mapping and entry.title is defined else 'Related Project') %}
+          {% set rp_uid = rp.canonical_uid if rp else (entry.canonical_uid if entry is mapping and entry.canonical_uid is defined else none) %}
+          {% set rp_status = rp.status if rp else (entry.status if entry is mapping and entry.status is defined else none) %}
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 text-xs">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-800">
+                {{ (rel.relation_kind or 'related') | replace('_', ' ') }}
+              </span>
+              {% if rp_uid %}
+              <span class="font-mono text-[10px] text-slate-500">{{ rp_uid }}</span>
+              {% endif %}
+            </div>
+            {% if rp_slug %}
+            <a href="/projects/{{ rp_slug }}" class="mt-1 block font-bold text-slate-900 hover:text-emerald-700">{{ rp_title }}</a>
+            {% else %}
+            <span class="mt-1 block font-bold text-slate-900">{{ rp_title }}</span>
+            {% endif %}
+            {% if rel.notes %}
+            <p class="mt-0.5 text-slate-600">{{ rel.notes }}</p>
+            {% endif %}
+          </div>
+          {% if rp_status %}
+          <div class="shrink-0">{{ impl_status_badge(rp_status) }}</div>
+          {% endif %}
+        </div>
+        {% endfor %}
+
+        {% for entry in rel_targets %}
+          {% set rel = entry.rel if (entry is mapping and entry.rel is defined) else (entry.relation if (entry is mapping and entry.relation is defined) else entry) %}
+          {% set rp = entry.project if (entry is mapping and entry.project is defined) else (entry.target_project if (entry is mapping and entry.target_project is defined) else none) %}
+          {% set rp_slug = rp.slug if rp else (entry.slug if entry is mapping and entry.slug is defined else '') %}
+          {% set rp_title = rp.title if rp else (entry.title if entry is mapping and entry.title is defined else 'Related Project') %}
+          {% set rp_uid = rp.canonical_uid if rp else (entry.canonical_uid if entry is mapping and entry.canonical_uid is defined else none) %}
+          {% set rp_status = rp.status if rp else (entry.status if entry is mapping and entry.status is defined else none) %}
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 text-xs">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="rounded border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-sky-800">
+                {{ (rel.relation_kind or 'related') | replace('_', ' ') }}
+              </span>
+              {% if rp_uid %}
+              <span class="font-mono text-[10px] text-slate-500">{{ rp_uid }}</span>
+              {% endif %}
+            </div>
+            {% if rp_slug %}
+            <a href="/projects/{{ rp_slug }}" class="mt-1 block font-bold text-slate-900 hover:text-emerald-700">{{ rp_title }}</a>
+            {% else %}
+            <span class="mt-1 block font-bold text-slate-900">{{ rp_title }}</span>
+            {% endif %}
+            {% if rel.notes %}
+            <p class="mt-0.5 text-slate-600">{{ rel.notes }}</p>
+            {% endif %}
+          </div>
+          {% if rp_status %}
+          <div class="shrink-0">{{ impl_status_badge(rp_status) }}</div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- Proactive Monitoring Log -->
+    {% set runs = monitoring_runs|default([]) %}
+    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Proactive monitoring log">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">Proactive Monitoring Log</h2>
+          <p class="text-xs text-slate-500">Scheduled follow-up checks across public sources. An absence of new coverage is recorded transparently and never implies abandonment.</p>
+        </div>
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+          {{ runs|length }} check{{ '' if runs|length == 1 else 's' }}
+        </span>
+      </div>
+
+      {% if runs %}
+      <ul class="mt-4 space-y-2.5">
+        {% for run in runs %}
+          {% set r_outcome = (run.outcome or 'no_new_evidence') | lower %}
+        <li class="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              {% if r_outcome == 'no_new_evidence' %}
+              <span class="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-700">
+                No new evidence (Informational)
+              </span>
+              {% elif r_outcome in ['evidence_found', 'new_evidence', 'status_updated', 'updated'] %}
+              <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                {{ r_outcome | replace('_', ' ') | title }}
+              </span>
+              {% else %}
+              <span class="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-800">
+                {{ r_outcome | replace('_', ' ') | title }}
+              </span>
+              {% endif %}
+              <span class="tabular-nums text-slate-600">{{ run.sources_checked|default(0) }} source{{ '' if run.sources_checked == 1 else 's' }} checked</span>
+            </div>
+            <time class="tabular-nums text-[11px] text-slate-500">
+              {{ run.ran_at.strftime('%d %b %Y %H:%M') if run.ran_at and run.ran_at.strftime is defined else (run.ran_at or '') }}
+            </time>
+          </div>
+          {% if r_outcome == 'no_new_evidence' %}
+          <p class="mt-1.5 text-[11px] text-slate-600">
+            No new public evidence detected during this scheduled check; monitoring remains active on cadence.
+          </p>
+          {% endif %}
+          {% if run.search_query %}
+          <p class="mt-1 text-[11px] text-slate-500 truncate">Query: <span class="font-mono text-slate-700">{{ run.search_query }}</span></p>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mt-4 text-xs text-slate-500">No proactive monitoring runs logged yet for this commitment.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <!-- Sidebar: Follow Project & Submit Correction -->
+  <aside class="lg:col-span-4 space-y-6">
+    <!-- Follow Project Form -->
+    <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+      <h2 class="text-base font-bold tracking-tight text-slate-900">Follow Project</h2>
+      <p class="mt-1 text-xs text-slate-600">Receive alerts when {{ project.title }} records a milestone update, financing change, or MOU deadline notice.</p>
+      <form action="/projects/{{ project.slug }}/follow" method="post" class="mt-4 space-y-3">
+        <div>
+          <label for="project-follow-email" class="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
+          <input
+            id="project-follow-email"
+            name="email"
+            type="email"
+            required
+            placeholder="you@example.com"
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+        <div>
+          <label for="project-follow-keyword" class="block text-xs font-semibold text-slate-700 mb-1">Optional Topic Keyword</label>
+          <input
+            id="project-follow-keyword"
+            name="keyword"
+            type="text"
+            placeholder="e.g. disbursement, contract, commissioning"
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+        <button type="submit" class="w-full rounded-lg bg-emerald-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+          Follow Project Alerts
+        </button>
+      </form>
+    </section>
+
+    <!-- Submit Correction Form -->
+    <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+      <h2 class="text-base font-bold tracking-tight text-slate-900">Submit Correction</h2>
+      <p class="mt-1 text-xs text-slate-600">Have updated documentary evidence, revised cost figures, or official status records? Submit a source-backed correction for editorial verification.</p>
+      <form action="/projects/{{ project.slug }}/correction" method="post" class="mt-4 space-y-3">
+        <div>
+          <label for="proj-corr-claim" class="block text-xs font-semibold text-slate-700 mb-1">Claim to Correct</label>
+          <input
+            id="proj-corr-claim"
+            name="claim_summary"
+            type="text"
+            required
+            placeholder="e.g. Revised completion date or financing stage"
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+        <div>
+          <label for="proj-corr-text" class="block text-xs font-semibold text-slate-700 mb-1">Correction &amp; Context</label>
+          <textarea
+            id="proj-corr-text"
+            name="correction_text"
+            rows="3"
+            required
+            placeholder="Provide the accurate record, figures, and date..."
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          ></textarea>
+        </div>
+        <div>
+          <label for="proj-corr-url" class="block text-xs font-semibold text-slate-700 mb-1">Evidence URL</label>
+          <input
+            id="proj-corr-url"
+            name="evidence_url"
+            type="url"
+            placeholder="https://..."
+            class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+          />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label for="proj-corr-name" class="block text-xs font-semibold text-slate-700 mb-1">Your Name</label>
+            <input
+              id="proj-corr-name"
+              name="submitter_name"
+              type="text"
+              placeholder="Optional"
+              class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            />
+          </div>
+          <div>
+            <label for="proj-corr-email" class="block text-xs font-semibold text-slate-700 mb-1">Your Email</label>
+            <input
+              id="proj-corr-email"
+              name="submitter_email"
+              type="email"
+              placeholder="Optional"
+              class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            />
+          </div>
+        </div>
+        <button type="submit" class="w-full rounded-lg border border-emerald-700 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-emerald-800 hover:bg-emerald-50 transition-colors">
+          Submit for Review
+        </button>
+      </form>
+    </section>
+  </aside>
+</div>
+{% endblock %}
