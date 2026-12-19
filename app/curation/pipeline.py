@@ -1,6 +1,7 @@
 """End-to-end curation pipeline orchestration for gov-insights."""
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 from collections.abc import Callable
@@ -19,6 +20,7 @@ from app.curation.wikidata_officials import sync_wikidata_batch
 from app.models import OperationalRun, utcnow
 from app.people.succession import reconcile_seat_statuses
 from app.people.temporal import reconcile as reconcile_temporal
+from app.projects.discovery import discover_projects_from_items
 from app.relationships.inference import reconcile_relationships
 
 log = logging.getLogger("curation.pipeline")
@@ -32,8 +34,10 @@ def run_all_curation(
     include_enrichment: bool = False,
     enrichment_batch_size: int = 10,
     include_activities: bool = True,
+    include_project_discovery: bool = True,
+    include_project_monitoring: bool = False,
 ) -> dict[str, Any]:
-    """Run optional Wikidata sync, RSS, Google News, GDELT, career moves, civic activities, reconciliation, alerts, and enrichment."""
+    """Run optional Wikidata sync, RSS, Google News, GDELT, career moves, civic activities, project discovery, reconciliation, alerts, and enrichment."""
     run = OperationalRun(job_name="curation_pipeline", status="running")
     session.add(run)
     session.commit()
@@ -56,6 +60,15 @@ def run_all_curation(
     )
     if include_activities:
         steps.append(("civic_activities", lambda: extract_civic_activities_from_items(session)))
+    if include_project_discovery:
+        steps.append(("project_discovery", lambda: discover_projects_from_items(session)))
+    if include_project_monitoring:
+        steps.append(
+            (
+                "project_monitoring",
+                lambda: importlib.import_module("app.projects.monitor").run_project_followup_batch(session),
+            )
+        )
     steps.extend(
         [
             ("temporal_reconcile", lambda: reconcile_temporal(session)),

@@ -67,6 +67,18 @@ NIGERIA_BEATS: list[tuple[str, str]] = [
         "tribunals",
         '("tribunal" OR "Chief Judge" OR "Chief Justice of Nigeria" OR "Attorney General") Nigeria',
     ),
+    (
+        "infrastructure_projects",
+        'Nigeria ("bridge" OR "highway" OR "rail" OR "airport" OR "deep sea port" OR "hydroelectric") ("approved" OR "groundbreaking" OR "commissioned" OR "delayed")',
+    ),
+    (
+        "mou_investments",
+        'Nigeria ("MoU" OR "memorandum of understanding" OR "bilateral agreement" OR "investment commitment" OR "FDI") ("signed" OR "billion" OR "million")',
+    ),
+    (
+        "ppp_procurement",
+        'Nigeria ("contract awarded" OR "PPP" OR "concession" OR "FEC approved" OR "BPP") ("infrastructure" OR "energy" OR "project")',
+    ),
 ]
 
 _TRAILING_PUBLISHER_RE = re.compile(r"\s+[-|–—]\s+([^|\-–—]{2,60})$")
@@ -286,7 +298,7 @@ def ingest_google_news_beats(
     session: Session,
     *,
     fetcher: Callable[[str], bytes] | None = None,
-    max_feeds: int = 8,
+    max_feeds: int = len(NIGERIA_BEATS),
     delay_seconds: float = 0.0,
 ) -> dict:
     """Ingest Nigeria governance, judicial, LGA, and oversight Google News RSS beats."""

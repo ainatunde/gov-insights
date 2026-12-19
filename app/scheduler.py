@@ -85,6 +85,40 @@ def _run_monthly_reports_job() -> None:
     _run_reports_cadence_job("monthly")
 
 
+def _run_project_monitor_job() -> None:
+    """Discover due project monitoring tasks, run follow-up checks, and record an OperationalRun."""
+    from app.projects.monitor import (
+        discover_project_monitoring_tasks,
+        run_project_followup_batch,
+    )
+
+    with Session(app_db.engine) as session:
+        run = OperationalRun(job_name="project_followup_monitor", status="running")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        try:
+            discover_summary = discover_project_monitoring_tasks(session)
+            followup_summary = run_project_followup_batch(session, limit=15)
+            summary = {
+                "discover": discover_summary,
+                "followup": followup_summary,
+            }
+            run.status = "success"
+            run.finished_at = utcnow()
+            run.summary_json = json.dumps(summary, default=str)
+        except Exception as exc:
+            log.exception("Scheduled project followup monitor job failed")
+            session.rollback()
+            run.status = "failed"
+            run.finished_at = utcnow()
+            run.error = str(exc)[:400]
+        session.add(run)
+        session.commit()
+        if run.status == "success":
+            bump_generation()
+
+
 def get_scheduler() -> BackgroundScheduler | None:
     """Return the active BackgroundScheduler instance if started."""
     return _scheduler
@@ -137,9 +171,22 @@ def start_scheduler() -> BackgroundScheduler:
         coalesce=True,
         replace_existing=True,
     )
+    scheduler.add_job(
+        _run_project_monitor_job,
+        "cron",
+        hour=4,
+        minute=30,
+        timezone="Africa/Lagos",
+        id="project_followup_monitor",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
     scheduler.start()
     _scheduler = scheduler
-    log.info("APScheduler started (Africa/Lagos: 15m curation cycle + daily/weekly/monthly Pro reports)")
+    log.info(
+        "APScheduler started (Africa/Lagos: 15m curation cycle + project followup monitor + daily/weekly/monthly Pro reports)"
+    )
     return _scheduler
 
 

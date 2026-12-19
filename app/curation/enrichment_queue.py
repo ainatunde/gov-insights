@@ -25,6 +25,7 @@ from app.curation.wikipedia_bio import (
 from app.media.portraits import MAX_PORTRAIT_BYTES, cache_official_portrait
 from app.models import (
     EnrichmentTask,
+    GovernmentProject,
     Institution,
     OfficeSeat,
     Official,
@@ -586,6 +587,40 @@ def process_enrichment_queue(
                     else:
                         outcome_status = "skipped"
                         note = "Requires authoritative verifier callback"
+
+            elif task.task_kind in ("project_followup", "project_backfill"):
+                project = (
+                    session.get(GovernmentProject, task.project_id)
+                    if task.project_id is not None
+                    else None
+                )
+                if project is None:
+                    outcome_status = "skipped"
+                    note = "Project not found"
+                else:
+                    import app.projects.monitor as project_monitor
+
+                    batch_fn = project_monitor.run_project_followup_batch
+                    kwargs: dict[str, Any] = {"limit": 1, "now": ref_now}
+                    try:
+                        if "project_id" in inspect.signature(batch_fn).parameters:
+                            kwargs["project_id"] = project.id
+                    except (TypeError, ValueError):
+                        pass
+                    batch_res = batch_fn(session, **kwargs)
+                    monitored_count = int((batch_res or {}).get("monitored", 0))
+                    if monitored_count > 0:
+                        outcome_status = "completed"
+                        note = (
+                            f"Project {project.id} monitored ({task.task_kind}): "
+                            f"new_evidence={batch_res.get('new_evidence', 0)}, "
+                            f"material_changes={batch_res.get('material_changes', 0)}, "
+                            f"no_new_evidence={batch_res.get('no_new_evidence', 0)}, "
+                            f"conflicts={batch_res.get('conflicts', 0)}"
+                        )
+                    else:
+                        outcome_status = "skipped"
+                        note = f"Project {project.id} skipped or ineligible for followup"
 
             else:
                 outcome_status = "skipped"

@@ -11,15 +11,22 @@ Checks:
 8. `enrichment_queue_health`: reports pending and failed `EnrichmentTask` queue items.
 9. `scheduled_reports_freshness`: verifies scheduled Pro report edition count and recency (<=8 days).
 10. `public_finance_and_electoral_integrity`: verifies non-empty `source_name` across finance/electoral tables and valid `completion_pct` range (0..100) on projects.
+11. `projects_duplicate_and_attribution_integrity`: verifies canonical UIDs, potential near-duplicates, and non-binding MOU partner roles.
+12. `projects_lifecycle_and_evidence_integrity`: verifies valid project statuses, completion evidence, and unresolved conflicting status events.
+13. `projects_financial_double_count_guard`: guards against double-counted subprojects/superseded/converted projects and unverified MOU expenditure.
+14. `projects_monitoring_and_mou_expiry`: tracks expired MOUs, overdue monitoring schedules, and prolonged info gaps (silence != failure).
 """
 from __future__ import annotations
 
-from datetime import timezone
+import re
+from collections import defaultdict
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlmodel import Session, func, select
 
 from app.models import (
+    PROJECT_STATUSES,
     AdminRegion,
     BudgetAllocation,
     ElectionResult,
@@ -31,10 +38,155 @@ from app.models import (
     OfficialRelation,
     Position,
     ProcurementAward,
+    ProjectFinancialItem,
+    ProjectOrganizationRole,
+    ProjectRelation,
+    ProjectStatusEvent,
     Source,
     utcnow,
 )
+from app.people.normalize import normalize_name
 from app.people.temporal import is_knowledge_graph, judicial_retirement_alerts
+from app.projects.registry import _extract_subunit_markers, generate_canonical_uid
+
+_SPACE_RE = re.compile(r"\s+")
+_VALID_PROJECT_STATUSES = frozenset(PROJECT_STATUSES)
+_COMPLETION_STATUSES = frozenset({"completed", "commissioned", "operational", "delivering_benefits"})
+_INACTIVE_MONITORING_STATUSES = _COMPLETION_STATUSES | frozenset({"cancelled", "abandoned", "mou_expired"})
+_MOU_COMMITMENT_KINDS = frozenset({"mou", "bilateral_agreement"})
+_RESOLVED_VERIFICATION_STATUSES = frozenset({"independently_corroborated", "verified_documentary"})
+_PROLONGED_INFO_GAP_DAYS = 180
+_TITLE_PREFIX_LEN = 24
+
+
+def _aware_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _normalized_title_prefix(title: str) -> str:
+    base = normalize_name(title).replace("-", " ").replace("_", " ")
+    collapsed = _SPACE_RE.sub(" ", base).strip()
+    return collapsed[:_TITLE_PREFIX_LEN].strip()
+
+
+def _subunit_signature(title: str) -> frozenset[tuple[str, str]]:
+    return frozenset(_extract_subunit_markers(title).items())
+
+
+def _unresolved_conflicting_events(session: Session) -> tuple[list[ProjectStatusEvent], set[int]]:
+    conflict_proj_ids = {
+        pid
+        for pid in session.exec(
+            select(ProjectStatusEvent.project_id).where(
+                ProjectStatusEvent.verification_status == "conflicting"
+            )
+        )
+        if pid is not None
+    }
+    if not conflict_proj_ids:
+        return [], set()
+
+    events = list(
+        session.exec(
+            select(ProjectStatusEvent)
+            .where(ProjectStatusEvent.project_id.in_(sorted(conflict_proj_ids)))
+            .order_by(ProjectStatusEvent.created_at, ProjectStatusEvent.id)
+        )
+    )
+    by_project: dict[int, list[ProjectStatusEvent]] = defaultdict(list)
+    for event in events:
+        by_project[event.project_id].append(event)
+
+    unresolved_events: list[ProjectStatusEvent] = []
+    unresolved_project_ids: set[int] = set()
+    for pid, proj_events in by_project.items():
+        for idx, event in enumerate(proj_events):
+            if event.verification_status != "conflicting":
+                continue
+            resolved_later = any(
+                later.verification_status in _RESOLVED_VERIFICATION_STATUSES
+                for later in proj_events[idx + 1 :]
+            )
+            if not resolved_later:
+                unresolved_events.append(event)
+                unresolved_project_ids.add(pid)
+    return unresolved_events, unresolved_project_ids
+
+
+def _double_count_project_ids(
+    session: Session,
+    projects: list[GovernmentProject],
+) -> tuple[set[int], set[int]]:
+    counts_true_ids = {p.id for p in projects if p.id is not None and p.counts_toward_totals}
+    child_bad_ids = {
+        p.id
+        for p in projects
+        if p.id is not None and p.parent_project_id is not None and p.counts_toward_totals
+    }
+
+    rel_bad_ids: set[int] = set()
+    relations = list(
+        session.exec(
+            select(ProjectRelation).where(
+                ProjectRelation.relation_kind.in_(["supersedes", "converted_to_project"])
+            )
+        )
+    )
+    for rel in relations:
+        if rel.relation_kind == "supersedes" and rel.target_project_id in counts_true_ids:
+            rel_bad_ids.add(rel.target_project_id)
+        elif rel.relation_kind == "converted_to_project" and rel.source_project_id in counts_true_ids:
+            rel_bad_ids.add(rel.source_project_id)
+
+    return child_bad_ids, rel_bad_ids
+
+
+def _count_near_duplicate_projects(
+    projects: list[GovernmentProject],
+    relations: list[ProjectRelation],
+) -> int:
+    # Connected projects (via parent_project_id or ProjectRelation) are explicitly linked, not duplicates.
+    adj: dict[int, set[int]] = defaultdict(set)
+    for proj in projects:
+        if proj.id is not None and proj.parent_project_id is not None:
+            adj[proj.id].add(proj.parent_project_id)
+            adj[proj.parent_project_id].add(proj.id)
+    for rel in relations:
+        adj[rel.source_project_id].add(rel.target_project_id)
+        adj[rel.target_project_id].add(rel.source_project_id)
+
+    buckets: dict[tuple[str, int | None, str, frozenset[tuple[str, str]]], list[int]] = defaultdict(list)
+    for proj in projects:
+        if proj.id is None:
+            continue
+        prefix = _normalized_title_prefix(proj.title)
+        if not prefix:
+            continue
+        norm_sector = (proj.sector or "").strip().lower()
+        key = (prefix, proj.region_id, norm_sector, _subunit_signature(proj.title))
+        buckets[key].append(proj.id)
+
+    near_duplicates = 0
+    for ids in buckets.values():
+        if len(ids) < 2:
+            continue
+        bucket_set = set(ids)
+        visited: set[int] = set()
+        components = 0
+        for start in ids:
+            if start in visited:
+                continue
+            components += 1
+            stack = [start]
+            visited.add(start)
+            while stack:
+                curr = stack.pop()
+                for nxt in adj.get(curr, ()):
+                    if nxt in bucket_set and nxt not in visited:
+                        visited.add(nxt)
+                        stack.append(nxt)
+        near_duplicates += max(0, components - 1)
+    return near_duplicates
 
 
 def run_all_checks(session: Session) -> dict[str, Any]:
@@ -237,7 +389,275 @@ def run_all_checks(session: Session) -> dict[str, Any]:
         }
     )
 
+    all_projects = list(session.exec(select(GovernmentProject)))
+    all_relations = list(session.exec(select(ProjectRelation)))
+
+    # 11. Projects duplicate & attribution integrity
+    missing_uid_count = sum(1 for p in all_projects if not (p.canonical_uid or "").strip())
+    near_duplicate_count = _count_near_duplicate_projects(all_projects, all_relations)
+    bad_mou_partner_count = session.exec(
+        select(func.count(ProjectOrganizationRole.id)).where(
+            ProjectOrganizationRole.role == "mou_partner",
+            ProjectOrganizationRole.is_binding_contract == True,  # noqa: E712
+        )
+    ).one()
+    dup_attr_issues = missing_uid_count + near_duplicate_count + bad_mou_partner_count
+    checks.append(
+        {
+            "id": "projects_duplicate_and_attribution_integrity",
+            "status": "warn" if dup_attr_issues > 0 else "pass",
+            "detail": (
+                f"{len(all_projects)} project(s): {missing_uid_count} missing canonical_uid, "
+                f"{near_duplicate_count} potential near-duplicate(s), "
+                f"{bad_mou_partner_count} mou_partner role(s) with is_binding_contract=True"
+            ),
+        }
+    )
+
+    # 12. Projects lifecycle & evidence integrity
+    invalid_status_count = sum(
+        1 for p in all_projects if (p.status or "") not in _VALID_PROJECT_STATUSES
+    )
+    completion_event_project_ids = {
+        pid
+        for pid in session.exec(
+            select(ProjectStatusEvent.project_id).where(
+                ProjectStatusEvent.to_status.in_(list(_COMPLETION_STATUSES))
+            )
+        )
+        if pid is not None
+    }
+    completed_without_evidence_count = sum(
+        1
+        for p in all_projects
+        if p.status in _COMPLETION_STATUSES and p.id not in completion_event_project_ids
+    )
+    unresolved_conflicting_events, _ = _unresolved_conflicting_events(session)
+    unresolved_conflicting_count = len(unresolved_conflicting_events)
+    lifecycle_issues = (
+        invalid_status_count + completed_without_evidence_count + unresolved_conflicting_count
+    )
+    checks.append(
+        {
+            "id": "projects_lifecycle_and_evidence_integrity",
+            "status": "warn" if lifecycle_issues > 0 else "pass",
+            "detail": (
+                f"{invalid_status_count} invalid status(es), "
+                f"{completed_without_evidence_count} completed/operational project(s) without supporting event, "
+                f"{unresolved_conflicting_count} unresolved conflicting status event(s)"
+            ),
+        }
+    )
+
+    # 13. Projects financial double-count guard
+    child_bad_ids, rel_bad_ids = _double_count_project_ids(session, all_projects)
+    mou_project_ids = sorted(
+        p.id
+        for p in all_projects
+        if p.id is not None and (p.commitment_kind or "").strip().lower() in _MOU_COMMITMENT_KINDS
+    )
+    unverified_mou_expenditure_projects = 0
+    if mou_project_ids:
+        unverified_mou_expenditure_projects = len(
+            {
+                pid
+                for pid in session.exec(
+                    select(ProjectFinancialItem.project_id).where(
+                        ProjectFinancialItem.project_id.in_(mou_project_ids),
+                        ProjectFinancialItem.stage_kind == "confirmed_expenditure",
+                        ProjectFinancialItem.verification_status == "unverified",
+                        ProjectFinancialItem.is_current == True,  # noqa: E712
+                    )
+                )
+                if pid is not None
+            }
+        )
+    double_count_issues = (
+        len(child_bad_ids) + len(rel_bad_ids) + unverified_mou_expenditure_projects
+    )
+    checks.append(
+        {
+            "id": "projects_financial_double_count_guard",
+            "status": "warn" if double_count_issues > 0 else "pass",
+            "detail": (
+                f"{len(child_bad_ids)} child subproject(s) counting toward totals, "
+                f"{len(rel_bad_ids)} superseded/converted project(s) counting toward totals, "
+                f"{unverified_mou_expenditure_projects} MOU/bilateral record(s) with unverified confirmed_expenditure"
+            ),
+        }
+    )
+
+    # 14. Projects monitoring & MOU expiry
+    now_dt = utcnow()
+    today_date = now_dt.date()
+    expired_mou_count = sum(
+        1
+        for p in all_projects
+        if p.status == "mou_signed"
+        and p.mou_expires_on is not None
+        and p.mou_expires_on < today_date
+    )
+    active_projects = [
+        p
+        for p in all_projects
+        if (p.status or "").strip().lower() not in _INACTIVE_MONITORING_STATUSES
+    ]
+    overdue_monitoring_count = sum(
+        1
+        for p in active_projects
+        if p.next_monitor_at is not None and _aware_utc(p.next_monitor_at) < now_dt
+    )
+    prolonged_info_gap_count = sum(
+        1
+        for p in active_projects
+        if p.last_verified_at is not None
+        and (now_dt - _aware_utc(p.last_verified_at)).days > _PROLONGED_INFO_GAP_DAYS
+    )
+    monitoring_warn = expired_mou_count > 0 or overdue_monitoring_count > 0
+    checks.append(
+        {
+            "id": "projects_monitoring_and_mou_expiry",
+            "status": "warn" if monitoring_warn else "pass",
+            "detail": (
+                f"{expired_mou_count} expired MOU(s) still mou_signed, "
+                f"{overdue_monitoring_count} active project(s) overdue for monitoring, "
+                f"{prolonged_info_gap_count} active project(s) with >{_PROLONGED_INFO_GAP_DAYS}d info gap "
+                "(silence != failure)"
+            ),
+        }
+    )
+
     overall = "fail" if any(c["status"] == "fail" for c in checks) else (
         "warn" if any(c["status"] == "warn" for c in checks) else "pass"
     )
     return {"overall": overall, "checks": checks}
+
+
+def reconcile_project_guardian_issues(
+    session: Session,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Safely reconcile deterministic project Guardian issues without altering conflicting statuses."""
+    now_dt = _aware_utc(now) if now is not None else utcnow()
+    today_date = now_dt.date()
+
+    # 1. Backfill missing canonical_uid deterministically
+    uids_backfilled = 0
+    missing_uid_projects = list(
+        session.exec(select(GovernmentProject).order_by(GovernmentProject.id))
+    )
+    for proj in missing_uid_projects:
+        if (proj.canonical_uid or "").strip():
+            continue
+        year = (
+            proj.fiscal_year
+            or (proj.signed_on.year if proj.signed_on else None)
+            or (proj.announced_on.year if proj.announced_on else None)
+            or now_dt.year
+        )
+        proj.canonical_uid = generate_canonical_uid(
+            session,
+            commitment_kind=proj.commitment_kind,
+            year=year,
+        )
+        session.add(proj)
+        session.flush()
+        uids_backfilled += 1
+
+    # 2. Force is_binding_contract = False on mou_partner organization roles
+    mou_partner_fixed = 0
+    bad_mou_roles = list(
+        session.exec(
+            select(ProjectOrganizationRole).where(
+                ProjectOrganizationRole.role == "mou_partner",
+                ProjectOrganizationRole.is_binding_contract == True,  # noqa: E712
+            )
+        )
+    )
+    for role_row in bad_mou_roles:
+        role_row.is_binding_contract = False
+        session.add(role_row)
+        mou_partner_fixed += 1
+
+    # 3. Clear counts_toward_totals on child subprojects, supersedes targets, and converted_to_project sources
+    all_projects = list(session.exec(select(GovernmentProject)))
+    child_bad_ids, rel_bad_ids = _double_count_project_ids(session, all_projects)
+    double_count_ids = child_bad_ids | rel_bad_ids
+    double_counts_fixed = 0
+    for proj in all_projects:
+        if proj.id in double_count_ids and proj.counts_toward_totals:
+            proj.counts_toward_totals = False
+            session.add(proj)
+            double_counts_fixed += 1
+
+    # 4. Identify conflicting/ambiguous statuses to leave untouched
+    _, unresolved_conflict_proj_ids = _unresolved_conflicting_events(session)
+    invalid_status_proj_ids = {
+        p.id
+        for p in all_projects
+        if p.id is not None and (p.status or "") not in _VALID_PROJECT_STATUSES
+    }
+    unconfirmed_proj_ids = {
+        p.id
+        for p in all_projects
+        if p.id is not None and (p.status or "").strip().lower() == "status_unconfirmed"
+    }
+    escalated_project_ids = (
+        unresolved_conflict_proj_ids | invalid_status_proj_ids | unconfirmed_proj_ids
+    )
+
+    # 5. Transition expired MOUs with zero converted_to_project relations to mou_expired
+    converted_source_ids = {
+        rel.source_project_id
+        for rel in session.exec(
+            select(ProjectRelation).where(
+                ProjectRelation.relation_kind == "converted_to_project"
+            )
+        )
+    }
+    mous_expired = 0
+    for proj in all_projects:
+        if proj.id is None:
+            continue
+        if (
+            proj.status == "mou_signed"
+            and proj.mou_expires_on is not None
+            and proj.mou_expires_on < today_date
+            and proj.id not in converted_source_ids
+            and proj.id not in escalated_project_ids
+        ):
+            prev_status = proj.status
+            proj.status = "mou_expired"
+            proj.last_verified_at = now_dt
+            session.add(proj)
+            session.add(
+                ProjectStatusEvent(
+                    project_id=proj.id,
+                    event_kind="status_change",
+                    from_status=prev_status,
+                    to_status="mou_expired",
+                    title="MOU expired without conversion to project",
+                    summary=(
+                        f"Automatically transitioned from mou_signed to mou_expired because "
+                        f"mou_expires_on ({proj.mou_expires_on.isoformat()}) elapsed before "
+                        f"{today_date.isoformat()} with no converted_to_project relation."
+                    ),
+                    event_date=today_date,
+                    published_at=now_dt,
+                    source_name="Guardian Automated Reconciliation",
+                    verification_status="verified_documentary",
+                    confidence=1.0,
+                    created_at=now_dt,
+                )
+            )
+            mous_expired += 1
+
+    session.commit()
+    return {
+        "uids_backfilled": uids_backfilled,
+        "mou_partner_fixed": mou_partner_fixed,
+        "double_counts_fixed": double_counts_fixed,
+        "mous_expired": mous_expired,
+        "escalated_conflicts": len(escalated_project_ids),
+    }
