@@ -12,12 +12,16 @@ from app.models import (
     Correction,
     CuratedItemOfficial,
     EducationRecord,
+    ElectionResult,
     GkgArticleOfficial,
+    GovernmentProject,
     OfficeMove,
     Official,
     OfficialRelation,
     PartyMembership,
     Position,
+    ProcurementAward,
+    ProjectOfficialAttribution,
     utcnow,
 )
 from app.relationships.inference import relation_key
@@ -79,10 +83,17 @@ def _merge_aliases(target: Official, source: Official) -> str:
     return json.dumps(merged, ensure_ascii=False)
 
 
-def _transfer_simple(session: Session, model: type[Any], source_id: int, target_id: int) -> int:
-    rows = list(session.exec(select(model).where(model.official_id == source_id)))
+def _transfer_simple(
+    session: Session,
+    model: type[Any],
+    source_id: int,
+    target_id: int,
+    field_name: str = "official_id",
+) -> int:
+    col = getattr(model, field_name)
+    rows = list(session.exec(select(model).where(col == source_id)))
     for row in rows:
-        row.official_id = target_id
+        setattr(row, field_name, target_id)
         session.add(row)
     return len(rows)
 
@@ -121,6 +132,13 @@ def merge_officials(session: Session, source_id: int, target_id: int) -> dict[st
     activity_count = _transfer_simple(session, ActivityEvent, source_id, target_id)
     corrections_count = _transfer_simple(session, Correction, source_id, target_id)
     alerts_count = _transfer_simple(session, AlertSubscription, source_id, target_id)
+    projects_count = _transfer_simple(
+        session, GovernmentProject, source_id, target_id, field_name="overseeing_official_id"
+    )
+    awards_count = _transfer_simple(
+        session, ProcurementAward, source_id, target_id, field_name="approving_official_id"
+    )
+    election_results_count = _transfer_simple(session, ElectionResult, source_id, target_id)
 
     # Deduplicated unique-constrained tables
     existing_edus = {
@@ -171,6 +189,27 @@ def merge_officials(session: Session, source_id: int, target_id: int) -> dict[st
             session.add(gkg_link)
             existing_articles.add(gkg_link.article_id)
             articles_transferred += 1
+
+    existing_attributions = {
+        (r.project_id, r.role)
+        for r in session.exec(
+            select(ProjectOfficialAttribution).where(ProjectOfficialAttribution.official_id == target_id)
+        )
+    }
+    attributions_transferred = 0
+    attributions_deduped = 0
+    for attr in session.exec(
+        select(ProjectOfficialAttribution).where(ProjectOfficialAttribution.official_id == source_id)
+    ):
+        key = (attr.project_id, attr.role)
+        if key in existing_attributions:
+            session.delete(attr)
+            attributions_deduped += 1
+        else:
+            attr.official_id = target_id
+            session.add(attr)
+            existing_attributions.add(key)
+            attributions_transferred += 1
 
     # Flush deletions on unique-constrained tables before re-keying relations.
     session.flush()
@@ -235,6 +274,11 @@ def merge_officials(session: Session, source_id: int, target_id: int) -> dict[st
         "curated_items_deduped": items_deduped,
         "gkg_articles": articles_transferred,
         "gkg_articles_deduped": articles_deduped,
+        "government_projects": projects_count,
+        "procurement_awards": awards_count,
+        "election_results": election_results_count,
+        "project_attributions": attributions_transferred,
+        "project_attributions_deduped": attributions_deduped,
         "relations_rekeyed": relations_rekeyed,
         "relations_withdrawn": relations_withdrawn,
     }
