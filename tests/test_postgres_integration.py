@@ -13,6 +13,7 @@ from sqlmodel import Session, create_engine, func, select
 
 from app.alerts.service import (
     dispatch_alerts_for_recent_items,
+    dispatch_project_event_alerts,
     subscribe_watchlist,
     unsubscribe_by_token,
 )
@@ -37,7 +38,7 @@ from app.curation.public_finance import (
     ingest_projects_csv,
 )
 from app.curation.wikidata_officials import upsert_wikidata_official
-from app.guardian.checks import run_all_checks
+from app.guardian.checks import reconcile_project_guardian_issues, run_all_checks
 from app.models import (
     ActivityEvent,
     AdminRegion,
@@ -50,15 +51,32 @@ from app.models import (
     EnrichmentTask,
     GeneratedReport,
     GovernmentProject,
+    Institution,
     OfficeSeat,
     Official,
     Position,
     PositionEvidence,
     ProcurementAward,
+    ProjectFinancialItem,
+    ProjectMonitoringRun,
+    ProjectOfficialAttribution,
+    ProjectOrganizationRole,
+    ProjectRelation,
+    ProjectStatusEvent,
     Source,
 )
 from app.people.succession import reconcile_seat_statuses
-from app.reports.generator import generate_scheduled_reports
+from app.projects.insights import projects_intelligence_insights
+from app.projects.monitor import run_project_followup_batch
+from app.projects.registry import (
+    attribute_official,
+    attribute_organization,
+    link_projects,
+    record_financial_item,
+    record_status_event,
+    resolve_or_create_project,
+)
+from app.reports.generator import generate_report_pdf, generate_scheduled_reports
 from app.seed import seed
 
 PG_URL = os.getenv("POSTGRES_TEST_URL", "").strip()
@@ -115,6 +133,8 @@ def test_postgres_seed_and_phase1_to_5_operations(
     created_budget_codes: list[str] = []
     created_proc_refs: list[str] = []
     created_project_slugs: list[str] = []
+    created_project_ids: list[int] = []
+    created_institution_ids: list[int] = []
     created_report_ids: list[int] = []
     created_task_ids: list[int] = []
 
@@ -391,9 +411,153 @@ def test_postgres_seed_and_phase1_to_5_operations(
             assert profile["region"]["slug"] == "lagos"
             assert profile["seat_coverage"]["total"] >= 1
 
+            # --- PC-1..PC-4: Canonical Projects, Financials (USD+NGN), Attribution, Monitoring, Insights, Alerts, PDF ---
+            dfi_inst = Institution(
+                slug=f"pg-dfi-partner-{run_tag}",
+                name=f"Africa Finance Partner {run_tag}",
+                normalized_name=f"africa finance partner {run_tag}",
+                kind="dfi",
+                country_code="NG",
+                domicile_country_code="NG",
+            )
+            session.add(dfi_inst)
+            session.flush()
+            assert dfi_inst.id is not None
+            created_institution_ids.append(dfi_inst.id)
+
+            pg_parent, created_pg_parent = resolve_or_create_project(
+                session,
+                title=f"PG Coastal Rail Corridor {run_tag}",
+                commitment_kind="ppp",
+                sector="transport",
+                region_id=lagos.id,
+                institution_id=dfi_inst.id,
+                administration_label="Current Administration",
+                fiscal_year=2025,
+                status="financing_secured",
+                source_name="Federal Ministry of Works",
+            )
+            pg_child, created_pg_child = resolve_or_create_project(
+                session,
+                title=f"PG Coastal Rail Corridor Phase 1 {run_tag}",
+                commitment_kind="ppp",
+                sector="transport",
+                region_id=lagos.id,
+                institution_id=dfi_inst.id,
+                fiscal_year=2025,
+                status="contract_awarded",
+                source_name="Federal Ministry of Works",
+            )
+            assert created_pg_parent is True and created_pg_child is True
+            assert pg_parent.id is not None and pg_child.id is not None
+            created_project_ids.extend([pg_parent.id, pg_child.id])
+            created_project_slugs.extend([pg_parent.slug, pg_child.slug])
+
+            link_projects(
+                session,
+                pg_parent.id,
+                pg_child.id,
+                "parent_of",
+                source_name="Federal Ministry of Works",
+            )
+            record_financial_item(
+                session,
+                pg_parent.id,
+                stage_kind="announced_investment",
+                amount_original=500_000_000.0,
+                currency="USD",
+                fx_rate_to_ngn=1500.0,
+                fiscal_year=2025,
+                verification_status="official_claim",
+                source_name="NIPC",
+            )
+            record_financial_item(
+                session,
+                pg_parent.id,
+                stage_kind="financing_secured",
+                amount_original=200_000_000_000.0,
+                currency="NGN",
+                fiscal_year=2025,
+                verification_status="verified_documentary",
+                source_name=dfi_inst.name,
+            )
+            record_status_event(
+                session,
+                pg_parent.id,
+                to_status="under_implementation",
+                title=f"PG Coastal Rail construction begins {run_tag}",
+                event_kind="groundbreaking",
+                event_date=date(2025, 4, 1),
+                source_name="Federal Ministry of Works",
+                verification_status="official_claim",
+            )
+            attr_off = attribute_official(
+                session,
+                pg_parent.id,
+                gov_official.id,
+                "supervised_by",
+                event_date=date(2025, 4, 1),
+                administration_label="Current Administration",
+                source_name="Lagos State Government",
+            )
+            assert attr_off.office_title_at_time == "Governor of Lagos State"
+
+            attr_org = attribute_organization(
+                session,
+                pg_parent.id,
+                dfi_inst.id,
+                "funding_institution",
+                is_binding_contract=True,
+                source_name=dfi_inst.name,
+            )
+            assert attr_org.is_binding_contract is True
+
+            proj_sub = subscribe_watchlist(
+                session,
+                project_id=pg_parent.id,
+                email=f"pg-proj-{run_tag}@example.ng",
+            )
+            assert proj_sub.id is not None
+            created_sub_ids.append(proj_sub.id)
+
+            proj_alert_stats = dispatch_project_event_alerts(session)
+            assert proj_alert_stats["queued"] >= 1
+
+            mon_stats = run_project_followup_batch(
+                session,
+                project_id=pg_parent.id,
+                search_fetcher=lambda proj, q: [],
+            )
+            assert mon_stats["monitored"] == 1
+            assert mon_stats["no_new_evidence"] == 1
+
+            pc_insights = projects_intelligence_insights(session)
+            assert pc_insights["totals"]["total_verified"] >= 2
+            assert pc_insights["totals"]["excluded_children_or_superseded"] >= 1
+            assert pc_insights["announced_vs_secured_financing"]["announced_ngn"] >= 750_000_000_000.0
+            assert pc_insights["announced_vs_secured_financing"]["secured_ngn"] >= 200_000_000_000.0
+
+            recon_stats = reconcile_project_guardian_issues(session)
+            assert recon_stats["escalated_conflicts"] == 0
+
+            pc_rep_before = {
+                rid for rid in session.exec(select(GeneratedReport.id)) if rid is not None
+            }
+            pc_pdf_bytes, pc_rep = generate_report_pdf(
+                session,
+                "projects-intelligence-report",
+                force=True,
+            )
+            assert pc_pdf_bytes.startswith(b"%PDF")
+            assert pc_rep is not None and pc_rep.id is not None
+            pc_rep_after = {
+                rid for rid in session.exec(select(GeneratedReport.id)) if rid is not None
+            }
+            created_report_ids.extend(sorted(pc_rep_after - pc_rep_before))
+
             guardian = run_all_checks(session)
             assert guardian["overall"] == "pass", f"Guardian checks failed/warned: {guardian}"
-            assert len(guardian["checks"]) == 10
+            assert len(guardian["checks"]) == 14
     finally:
         # Clean up test-inserted records in reverse FK order so re-runs stay clean
         with Session(pg_engine) as cleanup:
@@ -411,19 +575,85 @@ def test_postgres_seed_and_phase1_to_5_operations(
                     select(GeneratedReport).where(GeneratedReport.id.in_(created_report_ids))
                 ):
                     cleanup.delete(rep)
-            if created_task_ids:
-                for t in cleanup.exec(
-                    select(EnrichmentTask).where(EnrichmentTask.id.in_(created_task_ids))
-                ):
-                    cleanup.delete(t)
-            for el in cleanup.exec(
-                select(ElectionResult).where(ElectionResult.constituency == f"Lagos State {run_tag}")
-            ):
-                cleanup.delete(el)
+
+            cleanup_project_ids = set(created_project_ids)
             if created_project_slugs:
                 for proj in cleanup.exec(
                     select(GovernmentProject).where(GovernmentProject.slug.in_(created_project_slugs))
                 ):
+                    if proj.id is not None:
+                        cleanup_project_ids.add(proj.id)
+            cleanup_project_id_list = sorted(cleanup_project_ids)
+
+            if created_task_ids or cleanup_project_id_list:
+                for t in cleanup.exec(select(EnrichmentTask)):
+                    if t.id in created_task_ids or (
+                        t.project_id is not None and t.project_id in cleanup_project_ids
+                    ):
+                        cleanup.delete(t)
+
+            for el in cleanup.exec(
+                select(ElectionResult).where(ElectionResult.constituency == f"Lagos State {run_tag}")
+            ):
+                cleanup.delete(el)
+
+            if cleanup_project_id_list:
+                for run in cleanup.exec(
+                    select(ProjectMonitoringRun).where(
+                        ProjectMonitoringRun.project_id.in_(cleanup_project_id_list)
+                    )
+                ):
+                    cleanup.delete(run)
+                for pev in cleanup.exec(
+                    select(ProjectStatusEvent).where(
+                        ProjectStatusEvent.project_id.in_(cleanup_project_id_list)
+                    )
+                ):
+                    cleanup.delete(pev)
+                fin_rows = list(
+                    cleanup.exec(
+                        select(ProjectFinancialItem).where(
+                            ProjectFinancialItem.project_id.in_(cleanup_project_id_list)
+                        )
+                    )
+                )
+                for fin_row in fin_rows:
+                    fin_row.superseded_by_id = None
+                    cleanup.add(fin_row)
+                cleanup.flush()
+                for fin_row in fin_rows:
+                    cleanup.delete(fin_row)
+                for pattr in cleanup.exec(
+                    select(ProjectOfficialAttribution).where(
+                        ProjectOfficialAttribution.project_id.in_(cleanup_project_id_list)
+                    )
+                ):
+                    cleanup.delete(pattr)
+                for porg in cleanup.exec(
+                    select(ProjectOrganizationRole).where(
+                        ProjectOrganizationRole.project_id.in_(cleanup_project_id_list)
+                    )
+                ):
+                    cleanup.delete(porg)
+                for prel in cleanup.exec(
+                    select(ProjectRelation).where(
+                        ProjectRelation.source_project_id.in_(cleanup_project_id_list)
+                        | ProjectRelation.target_project_id.in_(cleanup_project_id_list)
+                    )
+                ):
+                    cleanup.delete(prel)
+                proj_rows = list(
+                    cleanup.exec(
+                        select(GovernmentProject).where(
+                            GovernmentProject.id.in_(cleanup_project_id_list)
+                        )
+                    )
+                )
+                for proj in proj_rows:
+                    proj.parent_project_id = None
+                    cleanup.add(proj)
+                cleanup.flush()
+                for proj in proj_rows:
                     cleanup.delete(proj)
             if created_proc_refs:
                 for award in cleanup.exec(
@@ -463,6 +693,11 @@ def test_postgres_seed_and_phase1_to_5_operations(
                     select(Official).where(Official.id.in_(created_official_ids))
                 ):
                     cleanup.delete(off)
+            if created_institution_ids:
+                for inst in cleanup.exec(
+                    select(Institution).where(Institution.id.in_(created_institution_ids))
+                ):
+                    cleanup.delete(inst)
             cleanup.commit()
         pg_engine.dispose()
         get_settings.cache_clear()
