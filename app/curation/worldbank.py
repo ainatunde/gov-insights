@@ -5,7 +5,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Any
 
@@ -18,10 +18,13 @@ from app.documents.service import (
     upsert_public_document,
 )
 from app.models import (
+    INDICATOR_DOMAINS,
     PROJECT_COMMITMENT_KINDS,
     Institution,
     ProjectFinancialItem,
+    RegionalIndicator,
     Source,
+    utcnow,
 )
 from app.people.normalize import normalize_name, slugify
 from app.projects.registry import (
@@ -39,6 +42,20 @@ WORLDBANK_NG_PROJECTS_URL = (
 )
 _USER_AGENT = "GovInsightsBot/0.2"
 _TIMEOUT_SECONDS = 15.0
+
+DEFAULT_NG_INDICATORS: tuple[tuple[str, str, str, str, bool], ...] = (
+    ("NY.GDP.MKTP.CD", "GDP (current US$)", "economy", "USD", True),
+    ("SP.POP.TOTL", "Total population", "demographics", "people", False),
+    ("EG.ELC.ACCS.ZS", "Access to electricity (% of population)", "energy", "%", False),
+    ("FP.CPI.TOTL.ZG", "Inflation, consumer prices (annual %)", "economy", "%", False),
+    ("SH.XPD.CHEX.GD.ZS", "Current health expenditure (% of GDP)", "health", "%", False),
+    ("SE.ADT.LITR.ZS", "Adult literacy rate (% ages 15+)", "education", "%", False),
+)
+_DEFAULT_INDICATOR_MAP: dict[str, tuple[str, str, str, bool]] = {
+    code: (name, domain, unit, per_capita)
+    for code, name, domain, unit, per_capita in DEFAULT_NG_INDICATORS
+}
+_VALID_INDICATOR_DOMAINS = frozenset(INDICATOR_DOMAINS)
 
 _WB_STATUS_MAP: dict[str, str] = {
     "active": "under_implementation",
@@ -484,6 +501,198 @@ def ingest_worldbank_nigeria_projects(
             err = f"Project {proj_key}: {type(exc).__name__}: {exc}"[:200]
             log.warning("World Bank project %s failed: %s", proj_key, err)
             stats["errors"].append(err)
+
+    session.commit()
+    return stats
+
+
+def _parse_indicator_year(raw_date: Any) -> int | None:
+    text = str(raw_date or "").strip()
+    if len(text) == 4 and text.isdigit():
+        return int(text)
+    return None
+
+
+def _parse_indicator_value(raw_value: Any) -> float | None:
+    if raw_value is None or isinstance(raw_value, bool):
+        return None
+    try:
+        val = float(raw_value)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def ingest_worldbank_indicators(
+    session: Session,
+    *,
+    indicator_codes: Sequence[str] | None = None,
+    per_page: int = 10,
+    fetcher: Callable[[str], list[Any]] | None = None,
+) -> dict[str, Any]:
+    """Fetch World Bank Nigeria macro indicators, upsert ``RegionalIndicator`` rows, and track source health."""
+    safe_per_page = max(1, int(per_page))
+    raw_codes = (
+        [item[0] for item in DEFAULT_NG_INDICATORS]
+        if indicator_codes is None
+        else list(indicator_codes)
+    )
+    codes: list[str] = []
+    seen_codes: set[str] = set()
+    for raw_code in raw_codes:
+        clean_code = str(raw_code or "").strip()
+        if clean_code and clean_code not in seen_codes:
+            seen_codes.add(clean_code)
+            codes.append(clean_code)
+
+    wb_source = session.exec(
+        select(Source).where(Source.slug == "worldbank-indicators-ng")
+    ).first()
+
+    stats: dict[str, Any] = {
+        "indicators_checked": len(codes),
+        "created": 0,
+        "updated": 0,
+        "skipped_null": 0,
+        "errors": [],
+    }
+    if not codes:
+        session.commit()
+        return stats
+
+    last_ok_status: int | None = None
+    last_err_status: int | None = None
+
+    for code in codes:
+        url = (
+            f"https://api.worldbank.org/v2/country/NGA/indicator/{code}"
+            f"?format=json&per_page={safe_per_page}"
+        )
+        http_status: int | None = None
+        try:
+            if fetcher is not None:
+                payload = fetcher(url)
+                http_status = 200
+            else:
+                response = httpx.get(
+                    url,
+                    timeout=_TIMEOUT_SECONDS,
+                    follow_redirects=True,
+                    headers={"User-Agent": _USER_AGENT},
+                )
+                http_status = response.status_code
+                response.raise_for_status()
+                payload = response.json()
+        except httpx.HTTPStatusError as exc:
+            last_err_status = exc.response.status_code
+            err_msg = f"{code}: HTTP {exc.response.status_code}: {exc}"[:200]
+            log.warning("World Bank indicator fetch failed: %s", err_msg)
+            stats["errors"].append(err_msg)
+            continue
+        except Exception as exc:  # noqa: BLE001
+            last_err_status = http_status or last_err_status
+            err_msg = f"{code}: {type(exc).__name__}: {exc}"[:200]
+            log.warning("World Bank indicator ingest failed: %s", err_msg)
+            stats["errors"].append(err_msg)
+            continue
+
+        if not isinstance(payload, list) or len(payload) < 2 or not isinstance(payload[1], list):
+            if (
+                isinstance(payload, list)
+                and len(payload) == 1
+                and isinstance(payload[0], dict)
+                and payload[0].get("message")
+            ):
+                err_msg = f"{code}: API error {payload[0]['message']}"[:200]
+                stats["errors"].append(err_msg)
+            else:
+                stats["errors"].append(f"{code}: unexpected World Bank response format")
+            continue
+
+        last_ok_status = http_status or 200
+        meta = _DEFAULT_INDICATOR_MAP.get(code)
+        default_name = meta[0] if meta is not None else code
+        domain = meta[1] if meta is not None and meta[1] in _VALID_INDICATOR_DOMAINS else "economy"
+        unit = meta[2] if meta is not None else ""
+        per_capita = meta[3] if meta is not None else False
+        now = utcnow()
+
+        for row in payload[1]:
+            if not isinstance(row, dict):
+                continue
+            if row.get("value") is None:
+                stats["skipped_null"] += 1
+                continue
+
+            val = _parse_indicator_value(row.get("value"))
+            year_int = _parse_indicator_year(row.get("date"))
+            if val is None or year_int is None:
+                continue
+
+            ind_obj = row.get("indicator")
+            api_ind_name = (
+                str(ind_obj.get("value") or "").strip()
+                if isinstance(ind_obj, dict)
+                else ""
+            )
+            ind_name = api_ind_name or default_name
+
+            existing = session.exec(
+                select(RegionalIndicator).where(
+                    RegionalIndicator.country_code == "NG",
+                    RegionalIndicator.region_id.is_(None),  # type: ignore[union-attr]
+                    RegionalIndicator.indicator_code == code,
+                    RegionalIndicator.year == year_int,
+                )
+            ).first()
+
+            if existing is not None:
+                existing.indicator_name = ind_name
+                existing.domain = domain
+                existing.value = val
+                existing.unit = unit
+                existing.per_capita_applicable = per_capita
+                existing.source_name = "World Bank"
+                existing.source_url = url
+                existing.fetched_at = now
+                session.add(existing)
+                session.flush()
+                stats["updated"] += 1
+            else:
+                record = RegionalIndicator(
+                    region_id=None,
+                    country_code="NG",
+                    indicator_code=code,
+                    indicator_name=ind_name,
+                    domain=domain,
+                    year=year_int,
+                    value=val,
+                    unit=unit,
+                    per_capita_applicable=per_capita,
+                    source_name="World Bank",
+                    source_url=url,
+                    fetched_at=now,
+                )
+                session.add(record)
+                session.flush()
+                stats["created"] += 1
+
+    if wb_source is not None:
+        if stats["errors"]:
+            record_source_fetch_result(
+                session,
+                wb_source,
+                ok=False,
+                http_status=last_err_status or last_ok_status,
+                error="; ".join(stats["errors"])[:450],
+            )
+        else:
+            record_source_fetch_result(
+                session,
+                wb_source,
+                ok=True,
+                http_status=last_ok_status or 200,
+            )
 
     session.commit()
     return stats

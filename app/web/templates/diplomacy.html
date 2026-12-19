@@ -1,0 +1,260 @@
+{% extends "base.html" %}
+{% set active_nav = active_nav|default('diplomacy') %}
+
+{% macro fmt_date(val) -%}
+{%- if val is none or val == '' -%}
+—
+{%- elif val.strftime is defined -%}
+{{ val.strftime('%d %b %Y') }}
+{%- else -%}
+{{ val }}
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}Diplomacy, Bilateral Visits &amp; Agreements{% endblock %}
+
+{% block content %}
+{% set profile_list = profiles|default([]) %}
+{% set engagement_list = engagements|default([]) %}
+{% set kind_opts = engagement_kinds|default(()) %}
+{% set sel_kind = selected_kind|default('') or '' %}
+{% set sel_q = q|default('') or '' %}
+
+<!-- Hero Header -->
+<div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+  <div class="max-w-3xl">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+        Foreign Affairs &amp; Bilateral Registry
+      </span>
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-0.5 text-xs font-semibold text-amber-900">
+        <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
+        Visits &amp; summits are distinguished from binding bilateral/multilateral agreements
+      </span>
+    </div>
+    <h1 class="mt-2.5 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+      Diplomacy, Bilateral Visits &amp; Agreements
+    </h1>
+    <p class="mt-1.5 text-sm text-slate-600 leading-relaxed">
+      Country-level diplomatic engagement tracker separating ceremonial visits, summits, and non-binding memoranda from formal binding treaties, bilateral accords, and financed project commitments.
+    </p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2 self-start shrink-0">
+    <a href="/projects" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+      Projects &amp; MOUs &rarr;
+    </a>
+    <a href="/documents" class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 shadow-xs hover:bg-emerald-100 transition-colors">
+      Treaties &amp; Documents &rarr;
+    </a>
+  </div>
+</div>
+
+<!-- Filter Bar -->
+<section class="mt-5 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs" aria-label="Filter diplomatic engagements">
+  <form action="/diplomacy" method="get" class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+    <div class="sm:col-span-6">
+      <label for="dip-filter-q" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Search Engagements</label>
+      <input
+        id="dip-filter-q"
+        name="q"
+        type="search"
+        value="{{ sel_q }}"
+        placeholder="Search title, partner country, canonical UID, or summary..."
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      />
+    </div>
+
+    <div class="sm:col-span-4">
+      <label for="dip-filter-kind" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Engagement Kind</label>
+      <select
+        id="dip-filter-kind"
+        name="engagement_kind"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Engagement Kinds</option>
+        {% for ek in kind_opts %}
+        <option value="{{ ek }}" {{ 'selected' if sel_kind == ek else '' }}>{{ ek | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="sm:col-span-2 flex items-center gap-2">
+      <button type="submit" class="flex-1 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Filter
+      </button>
+      <a href="/diplomacy" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 transition-colors">
+        Clear
+      </a>
+    </div>
+  </form>
+</section>
+
+<!-- Country & Partner Relationship Profiles -->
+<section class="mt-6" aria-label="Country and Partner Relationship Profiles">
+  <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Country &amp; Partner Relationship Profiles</h2>
+      <p class="text-xs text-slate-500">Aggregated bilateral and multilateral tracks comparing binding agreements against visits and consultations.</p>
+    </div>
+    <span class="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {{ profile_list|length }} partner{{ '' if profile_list|length == 1 else 's' }}
+    </span>
+  </div>
+
+  {% if profile_list %}
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+    {% for prof in profile_list %}
+      {% set c_label = (prof.get('partner_label') or prof.get('country_label') or prof.get('partner_key') or '') if prof is mapping else (prof.partner_label|default(prof.country_label|default(''))) %}
+      {% set c_code = prof.get('country_code', '') if prof is mapping else prof.country_code|default('') %}
+      {% set total_eng = prof.get('total_engagements', 0) if prof is mapping else prof.total_engagements|default(0) %}
+      {% set bind_cnt = prof.get('binding_agreements_count', 0) if prof is mapping else prof.binding_agreements_count|default(0) %}
+      {% set visit_cnt = prof.get('non_binding_visits_count', 0) if prof is mapping else prof.non_binding_visits_count|default(0) %}
+      {% set proj_cnt = prof.get('linked_projects_count', 0) if prof is mapping else prof.linked_projects_count|default(0) %}
+    <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs hover:border-emerald-300 transition-colors">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <h3 class="text-base font-bold text-slate-900">{{ c_label or c_code or 'International Partner' }}</h3>
+          {% if c_code %}
+          <p class="mt-0.5 font-mono text-[11px] uppercase tracking-wider text-slate-500">{{ c_code }}</p>
+          {% endif %}
+        </div>
+        <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+          {{ total_eng }} total
+        </span>
+      </div>
+
+      <dl class="mt-4 grid grid-cols-3 gap-2 text-center">
+        <div class="rounded-lg border border-emerald-200 bg-emerald-50/60 px-2 py-2">
+          <dt class="text-[10px] font-semibold uppercase tracking-wider text-emerald-800">Binding</dt>
+          <dd class="mt-0.5 text-base font-bold tabular-nums text-emerald-900">{{ bind_cnt }}</dd>
+        </div>
+        <div class="rounded-lg border border-amber-200 bg-amber-50/60 px-2 py-2">
+          <dt class="text-[10px] font-semibold uppercase tracking-wider text-amber-800">Non-Binding</dt>
+          <dd class="mt-0.5 text-base font-bold tabular-nums text-amber-900">{{ visit_cnt }}</dd>
+        </div>
+        <div class="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2">
+          <dt class="text-[10px] font-semibold uppercase tracking-wider text-slate-600">Projects</dt>
+          <dd class="mt-0.5 text-base font-bold tabular-nums text-slate-900">{{ proj_cnt }}</dd>
+        </div>
+      </dl>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
+    <p class="text-sm font-semibold text-slate-800">No country or partner relationship profiles recorded yet.</p>
+    <p class="mt-1 text-xs text-slate-500">Profiles appear automatically as verified bilateral and multilateral engagements are indexed.</p>
+  </div>
+  {% endif %}
+</section>
+
+<!-- Diplomatic Engagements Ledger -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Diplomatic Engagements Ledger">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Diplomatic Engagements Ledger</h2>
+      <p class="text-xs text-slate-500">Chronological register distinguishing enforceable treaties/agreements from diplomatic visits and summits.</p>
+    </div>
+    <span class="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold tabular-nums text-emerald-800">
+      {{ engagement_list|length }} record{{ '' if engagement_list|length == 1 else 's' }}
+    </span>
+  </div>
+
+  {% if engagement_list %}
+  <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200">
+    <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+      <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+        <tr>
+          <th class="px-4 py-3">Canonical UID</th>
+          <th class="px-4 py-3">Title &amp; Partner</th>
+          <th class="px-4 py-3">Engagement Kind</th>
+          <th class="px-4 py-3">Engaged On</th>
+          <th class="px-4 py-3">Legal Classification</th>
+          <th class="px-4 py-3">Linked Project</th>
+          <th class="px-4 py-3 text-right">Source</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100 bg-white">
+        {% for row in engagement_list %}
+          {% set eng = row.engagement if (row is mapping and 'engagement' in row) else row %}
+          {% set partner_name = row.get('partner_name', '') if row is mapping else eng.partner_name|default('') %}
+          {% set proj_slug = row.get('project_slug') if row is mapping else eng.project_slug|default(none) %}
+          {% set off_name = row.get('official_name') if row is mapping else eng.official_name|default(none) %}
+          {% set off_slug = row.get('official_slug') if row is mapping else eng.official_slug|default(none) %}
+          {% set is_binding = eng.is_binding_agreement|default(false) %}
+        <tr class="hover:bg-slate-50/70 transition-colors">
+          <td class="px-4 py-3 whitespace-nowrap">
+            {% if eng.canonical_uid|default('') %}
+            <span class="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+              {{ eng.canonical_uid }}
+            </span>
+            {% else %}
+            <span class="text-xs text-slate-400">—</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 min-w-[240px]">
+            <p class="font-semibold text-slate-900">{{ eng.title }}</p>
+            <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+              {% if partner_name %}
+              <span class="font-medium text-slate-700">{{ partner_name }}</span>
+              {% endif %}
+              {% if off_name %}
+                {% if partner_name %}<span class="text-slate-300">&middot;</span>{% endif %}
+                {% if off_slug %}
+                <a href="/officials/{{ off_slug }}" class="font-medium text-emerald-700 hover:underline">{{ off_name }}</a>
+                {% else %}
+                <span>{{ off_name }}</span>
+                {% endif %}
+              {% endif %}
+            </div>
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap">
+            <span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-slate-700">
+              {{ (eng.engagement_kind|default('bilateral_agreement')) | replace('_', ' ') }}
+            </span>
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap text-xs tabular-nums text-slate-600">
+            {{ fmt_date(eng.engaged_on|default(none)) }}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap">
+            {% if is_binding %}
+            <span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>Binding Agreement
+            </span>
+            {% else %}
+            <span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+              <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Non-Binding Engagement
+            </span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap text-xs">
+            {% if proj_slug %}
+            <a href="/projects/{{ proj_slug }}" class="font-semibold text-emerald-700 hover:underline">
+              View Project &rarr;
+            </a>
+            {% else %}
+            <span class="text-slate-400">—</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap text-right text-xs">
+            {% if eng.source_url|default('') %}
+            <a href="{{ eng.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">
+              {{ eng.source_name|default('Source') }} &nearr;
+            </a>
+            {% else %}
+            <span class="text-slate-500">{{ eng.source_name|default('Record') }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-8 text-center">
+    <p class="text-sm font-semibold text-slate-800">No diplomatic engagements match the current filters.</p>
+    <p class="mt-1 text-xs text-slate-500">Clear the search query or select another engagement kind to inspect all records.</p>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

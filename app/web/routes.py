@@ -46,7 +46,7 @@ from app.curation.public_finance import (
     ingest_projects_csv,
 )
 from app.curation.wikidata_officials import sync_wikidata_batch
-from app.curation.worldbank import ingest_worldbank_nigeria_projects
+from app.curation.worldbank import ingest_worldbank_indicators, ingest_worldbank_nigeria_projects
 from app.database import get_session
 from app.documents.service import (
     ingest_official_rss_documents,
@@ -54,11 +54,20 @@ from app.documents.service import (
     source_health_summary,
 )
 from app.governance.policies import regulatory_change_monitor
+from app.governance.specialized import (
+    diplomatic_country_profiles,
+    regional_indicators_comparison,
+)
 from app.guardian.checks import reconcile_project_guardian_issues, run_all_checks
 from app.media.store import file_for
 from app.models import (
+    AUDIT_FOLLOWUP_STATUSES,
+    AUDIT_OVERSIGHT_BODIES,
+    BILL_CHAMBERS,
+    BILL_STAGES,
     DECISION_IMPLEMENTATION_STATUSES,
     DECISION_KINDS,
+    DIPLOMATIC_ENGAGEMENT_KINDS,
     DOCUMENT_KINDS,
     DOCUMENT_STATUSES,
     ORG_TYPES,
@@ -66,10 +75,12 @@ from app.models import (
     POLICY_STATUSES,
     ActivityEvent,
     AdminRegion,
+    AuditFinding,
     BudgetAllocation,
     Correction,
     CuratedItem,
     CuratedItemOfficial,
+    DiplomaticEngagement,
     DocumentEntityLink,
     DocumentVersion,
     EducationRecord,
@@ -79,6 +90,8 @@ from app.models import (
     GovernmentDecision,
     GovernmentProject,
     Institution,
+    JudicialCase,
+    LegislativeBill,
     OfficeMove,
     Official,
     OfficialRelation,
@@ -484,6 +497,58 @@ def official_detail(
             "official": official,
             "state": state,
             "lga": lga,
+            "sponsored_bills": list(
+                session.exec(
+                    select(LegislativeBill)
+                    .where(
+                        LegislativeBill.sponsor_official_id == official.id,
+                        LegislativeBill.publication_status == "verified",
+                    )
+                    .order_by(LegislativeBill.last_action_on.desc(), LegislativeBill.id.desc())
+                    .limit(20)
+                )
+            )
+            if official.id is not None
+            else [],
+            "presided_cases": list(
+                session.exec(
+                    select(JudicialCase)
+                    .where(
+                        JudicialCase.presiding_judge_id == official.id,
+                        JudicialCase.publication_status == "verified",
+                    )
+                    .order_by(JudicialCase.decided_on.desc(), JudicialCase.id.desc())
+                    .limit(20)
+                )
+            )
+            if official.id is not None
+            else [],
+            "issued_decisions": list(
+                session.exec(
+                    select(GovernmentDecision)
+                    .where(
+                        GovernmentDecision.official_id == official.id,
+                        GovernmentDecision.publication_status == "verified",
+                    )
+                    .order_by(GovernmentDecision.decision_date.desc(), GovernmentDecision.id.desc())
+                    .limit(20)
+                )
+            )
+            if official.id is not None
+            else [],
+            "diplomatic_engagements": list(
+                session.exec(
+                    select(DiplomaticEngagement)
+                    .where(
+                        DiplomaticEngagement.lead_official_id == official.id,
+                        DiplomaticEngagement.publication_status == "verified",
+                    )
+                    .order_by(DiplomaticEngagement.engaged_on.desc(), DiplomaticEngagement.id.desc())
+                    .limit(20)
+                )
+            )
+            if official.id is not None
+            else [],
             "current_positions": current_positions,
             "past_positions": past_positions,
             "unknown_positions": unknown_positions,
@@ -626,6 +691,22 @@ def judiciary_directory(
             "selected_court": selected_court,
             "retirement_alerts": judicial_retirement_alerts(session),
             "law_school_cohorts": law_school_cohorts,
+            "judicial_cases": [
+                {
+                    "case": jc,
+                    "court_name": (
+                        session.get(Institution, jc.court_institution_id).name
+                        if jc.court_institution_id is not None and session.get(Institution, jc.court_institution_id) is not None
+                        else ""
+                    ),
+                }
+                for jc in session.exec(
+                    select(JudicialCase)
+                    .where(JudicialCase.publication_status == "verified")
+                    .order_by(JudicialCase.decided_on.desc(), JudicialCase.id.desc())
+                    .limit(50)
+                )
+            ],
         },
     )
 
@@ -1471,6 +1552,182 @@ def admin_run_worldbank_projects(
     except Exception as exc:  # noqa: BLE001
         msg = f"World Bank projects sync failed: {exc}"
     return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/jobs/run-worldbank-indicators")
+def admin_run_worldbank_indicators(
+    per_page: int = Form(default=10),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        res = ingest_worldbank_indicators(session, per_page=max(1, min(per_page, 50)))
+        bump_generation()
+        msg = (
+            f"World Bank indicators: checked {res.get('indicators_checked', 0)}, "
+            f"created {res.get('created', 0)}, updated {res.get('updated', 0)}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = f"World Bank indicators sync failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.get("/legislature", response_class=HTMLResponse)
+def web_legislature(
+    request: Request,
+    chamber: str = Query(default=""),
+    stage: str = Query(default=""),
+    oversight_body: str = Query(default=""),
+    followup_status: str = Query(default=""),
+    q: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    selected_chamber = chamber.strip() if chamber.strip() in BILL_CHAMBERS else ""
+    selected_stage = stage.strip() if stage.strip() in BILL_STAGES else ""
+    selected_body = oversight_body.strip() if oversight_body.strip() in AUDIT_OVERSIGHT_BODIES else ""
+    selected_followup = (
+        followup_status.strip() if followup_status.strip() in AUDIT_FOLLOWUP_STATUSES else ""
+    )
+
+    b_stmt = select(LegislativeBill).where(LegislativeBill.publication_status == "verified")
+    if selected_chamber:
+        b_stmt = b_stmt.where(LegislativeBill.chamber == selected_chamber)
+    if selected_stage:
+        b_stmt = b_stmt.where(LegislativeBill.stage == selected_stage)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        b_stmt = b_stmt.where(
+            (LegislativeBill.title.ilike(like))
+            | (LegislativeBill.bill_number.ilike(like))
+            | (LegislativeBill.summary.ilike(like))
+        )
+    bill_rows = list(
+        session.exec(
+            b_stmt.order_by(LegislativeBill.last_action_on.desc(), LegislativeBill.id.desc()).limit(100)
+        )
+    )
+
+    a_stmt = select(AuditFinding).where(AuditFinding.publication_status == "verified")
+    if selected_body:
+        a_stmt = a_stmt.where(AuditFinding.oversight_body == selected_body)
+    if selected_followup:
+        a_stmt = a_stmt.where(AuditFinding.followup_status == selected_followup)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        a_stmt = a_stmt.where((AuditFinding.title.ilike(like)) | (AuditFinding.summary.ilike(like)))
+    audit_rows = list(
+        session.exec(
+            a_stmt.order_by(AuditFinding.report_date.desc(), AuditFinding.id.desc()).limit(100)
+        )
+    )
+
+    off_map = {
+        o.id: o
+        for o in session.exec(
+            select(Official).where(Official.active == True, Official.publication_status == "verified")  # noqa: E712
+        )
+    }
+    inst_map = {i.id: i for i in session.exec(select(Institution))}
+    proj_map = {p.id: p.slug for p in session.exec(select(GovernmentProject))}
+
+    bills = [
+        {
+            "bill": b,
+            "sponsor_name": off_map[b.sponsor_official_id].name if b.sponsor_official_id in off_map else None,
+            "sponsor_slug": off_map[b.sponsor_official_id].slug if b.sponsor_official_id in off_map else None,
+            "committee_name": inst_map[b.committee_institution_id].name
+            if b.committee_institution_id in inst_map
+            else "",
+        }
+        for b in bill_rows
+    ]
+    audits = [
+        {
+            "audit": a,
+            "institution_name": inst_map[a.institution_id].name if a.institution_id in inst_map else "",
+            "project_slug": proj_map.get(a.project_id) if a.project_id is not None else None,
+        }
+        for a in audit_rows
+    ]
+    return templates.TemplateResponse(
+        request,
+        "legislature.html",
+        {
+            "title": "Legislature, Bills & Audit Oversight",
+            "active_nav": "legislature",
+            "bills": bills,
+            "audits": audits,
+            "chambers": BILL_CHAMBERS,
+            "stages": BILL_STAGES,
+            "oversight_bodies": AUDIT_OVERSIGHT_BODIES,
+            "followup_statuses": AUDIT_FOLLOWUP_STATUSES,
+            "selected_chamber": selected_chamber,
+            "selected_stage": selected_stage,
+            "selected_body": selected_body,
+            "selected_followup": selected_followup,
+            "q": q.strip(),
+        },
+    )
+
+
+@router.get("/diplomacy", response_class=HTMLResponse)
+def web_diplomacy(
+    request: Request,
+    engagement_kind: str = Query(default=""),
+    q: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    selected_kind = (
+        engagement_kind.strip() if engagement_kind.strip() in DIPLOMATIC_ENGAGEMENT_KINDS else ""
+    )
+    stmt = select(DiplomaticEngagement).where(DiplomaticEngagement.publication_status == "verified")
+    if selected_kind:
+        stmt = stmt.where(DiplomaticEngagement.engagement_kind == selected_kind)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            (DiplomaticEngagement.title.ilike(like))
+            | (DiplomaticEngagement.summary.ilike(like))
+            | (DiplomaticEngagement.partner_country_code.ilike(like))
+        )
+    rows = list(
+        session.exec(
+            stmt.order_by(DiplomaticEngagement.engaged_on.desc(), DiplomaticEngagement.id.desc()).limit(100)
+        )
+    )
+    inst_map = {i.id: i for i in session.exec(select(Institution))}
+    proj_map = {p.id: p.slug for p in session.exec(select(GovernmentProject))}
+    off_map = {
+        o.id: o
+        for o in session.exec(
+            select(Official).where(Official.active == True, Official.publication_status == "verified")  # noqa: E712
+        )
+    }
+    engagements = [
+        {
+            "engagement": e,
+            "partner_name": inst_map[e.partner_institution_id].name
+            if e.partner_institution_id in inst_map
+            else (e.partner_country_code or ""),
+            "project_slug": proj_map.get(e.project_id) if e.project_id is not None else None,
+            "official_name": off_map[e.lead_official_id].name if e.lead_official_id in off_map else None,
+            "official_slug": off_map[e.lead_official_id].slug if e.lead_official_id in off_map else None,
+        }
+        for e in rows
+    ]
+    return templates.TemplateResponse(
+        request,
+        "diplomacy.html",
+        {
+            "title": "Diplomacy & International Agreements",
+            "active_nav": "diplomacy",
+            "profiles": diplomatic_country_profiles(session),
+            "engagements": engagements,
+            "engagement_kinds": DIPLOMATIC_ENGAGEMENT_KINDS,
+            "selected_kind": selected_kind,
+            "q": q.strip(),
+        },
+    )
 
 
 @router.get("/decisions", response_class=HTMLResponse)
@@ -2457,6 +2714,7 @@ def region_detail_page(
             "title": f"{region_name} Intelligence Profile — Gov Insights",
             "active_nav": "lgas",
             "profile": profile,
+            "indicators_comparison": regional_indicators_comparison(session, region_slug=slug),
         },
     )
 

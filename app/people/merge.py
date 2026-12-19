@@ -11,11 +11,14 @@ from app.models import (
     AlertSubscription,
     Correction,
     CuratedItemOfficial,
+    DiplomaticEngagement,
     EducationRecord,
     ElectionResult,
     GkgArticleOfficial,
     GovernmentDecision,
     GovernmentProject,
+    JudicialCase,
+    LegislativeBill,
     OfficeMove,
     Official,
     OfficialRelation,
@@ -141,6 +144,15 @@ def merge_officials(session: Session, source_id: int, target_id: int) -> dict[st
     )
     election_results_count = _transfer_simple(session, ElectionResult, source_id, target_id)
     decisions_count = _transfer_simple(session, GovernmentDecision, source_id, target_id)
+    legislative_bills_count = _transfer_simple(
+        session, LegislativeBill, source_id, target_id, field_name="sponsor_official_id"
+    )
+    judicial_cases_count = _transfer_simple(
+        session, JudicialCase, source_id, target_id, field_name="presiding_judge_id"
+    )
+    diplomatic_engagements_count = _transfer_simple(
+        session, DiplomaticEngagement, source_id, target_id, field_name="lead_official_id"
+    )
 
     # Deduplicated unique-constrained tables
     existing_edus = {
@@ -280,6 +292,9 @@ def merge_officials(session: Session, source_id: int, target_id: int) -> dict[st
         "procurement_awards": awards_count,
         "election_results": election_results_count,
         "government_decisions": decisions_count,
+        "legislative_bills": legislative_bills_count,
+        "judicial_cases": judicial_cases_count,
+        "diplomatic_engagements": diplomatic_engagements_count,
         "project_attributions": attributions_transferred,
         "project_attributions_deduped": attributions_deduped,
         "relations_rekeyed": relations_rekeyed,

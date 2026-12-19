@@ -464,6 +464,116 @@
   </section>
 </div>
 
+{% if indicators_comparison is defined and indicators_comparison %}
+<!-- Development & Macro Indicators -->
+  {% set ind_cmp = indicators_comparison %}
+  {% set raw_reg_inds = (ind_cmp.get('region_indicators') or {}) if ind_cmp is mapping else (ind_cmp.region_indicators|default({})) %}
+  {% set reg_inds = (raw_reg_inds.values()|list) if (raw_reg_inds is mapping) else raw_reg_inds %}
+  {% set raw_nat_inds = (ind_cmp.get('national_indicators') or ind_cmp.get('nigeria_indicators') or ind_cmp.get('national_context') or {}) if ind_cmp is mapping else (ind_cmp.national_indicators|default({})) %}
+  {% set nat_inds = (raw_nat_inds.values()|list) if (raw_nat_inds is mapping) else raw_nat_inds %}
+  {% set gap_notice = (ind_cmp.get('coverage_gap_notice') or '') if ind_cmp is mapping else (ind_cmp.coverage_gap_notice|default('')) %}
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Development and Macro Indicators">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+    <div>
+      <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Macro &amp; Subnational Context</span>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Development &amp; Macro Indicators</h2>
+      <p class="text-xs text-slate-500">Regional development metrics benchmarked alongside verified Nigeria national macro context.</p>
+    </div>
+    <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+      {{ (reg_inds|length) + (nat_inds|length) }} indicator{{ '' if ((reg_inds|length) + (nat_inds|length)) == 1 else 's' }}
+    </span>
+  </div>
+
+  {% if gap_notice %}
+  <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950 flex items-start gap-2.5" role="note">
+    <span class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-600 text-[10px] font-bold text-white" aria-hidden="true">i</span>
+    <p class="leading-relaxed">
+      <strong>Coverage Gap Notice:</strong> {{ gap_notice }}
+    </p>
+  </div>
+  {% endif %}
+
+  {% if reg_inds %}
+  <div class="mt-4">
+    <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600">{{ reg.name }} Specific Indicators</h3>
+    <div class="mt-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      {% for ind in reg_inds %}
+      <div class="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5">
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <span class="rounded-full border border-emerald-200 bg-white px-2 py-0.5 font-semibold capitalize text-emerald-800">
+            {{ (ind.domain|default('economy')) | replace('_', ' ') }}
+          </span>
+          <span class="font-semibold tabular-nums text-slate-600">{{ ind.latest_year|default(ind.year|default('')) }}</span>
+        </div>
+        <p class="mt-2 text-xs font-semibold text-slate-800">{{ ind.indicator_name }}</p>
+        <p class="mt-1 text-lg font-bold tabular-nums text-slate-900">
+          {% set reg_val = ind.latest_value if (ind is mapping and 'latest_value' in ind) else ind.value|default('—') %}
+          {{ "{:,.2f}".format(reg_val) if (reg_val is number) else reg_val }}
+          {% if ind.unit|default('') %}
+          <span class="text-xs font-medium text-slate-600">{{ ind.unit }}</span>
+          {% endif %}
+        </p>
+        <p class="mt-1 text-[11px] text-slate-500">
+          {% if ind.source_url|default('') %}
+          <a href="{{ ind.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ ind.source_name|default('Source') }} &nearr;</a>
+          {% else %}
+          {{ ind.source_name|default('') }}
+          {% endif %}
+        </p>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="mt-5">
+    <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600">Nigeria National Context</h3>
+    {% if nat_inds %}
+    <div class="mt-2.5 overflow-x-auto rounded-lg border border-slate-200">
+      <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+        <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+          <tr>
+            <th class="px-4 py-2.5">Indicator</th>
+            <th class="px-4 py-2.5">Year</th>
+            <th class="px-4 py-2.5 text-right">Value</th>
+            <th class="px-4 py-2.5">Unit</th>
+            <th class="px-4 py-2.5">Domain</th>
+            <th class="px-4 py-2.5 text-right">Source</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100 bg-white">
+          {% for ind in nat_inds %}
+          {% set nat_val = ind.latest_value if (ind is mapping and 'latest_value' in ind) else ind.value|default('—') %}
+          {% set nat_yr = ind.latest_year if (ind is mapping and 'latest_year' in ind) else ind.year|default('—') %}
+          <tr class="hover:bg-slate-50/70 transition-colors">
+            <td class="px-4 py-2.5 font-semibold text-slate-900">{{ ind.indicator_name }}</td>
+            <td class="px-4 py-2.5 whitespace-nowrap text-xs font-semibold tabular-nums text-slate-700">{{ nat_yr }}</td>
+            <td class="px-4 py-2.5 whitespace-nowrap text-right font-bold tabular-nums text-slate-900">{{ "{:,.2f}".format(nat_val) if (nat_val is number) else nat_val }}</td>
+            <td class="px-4 py-2.5 whitespace-nowrap text-xs text-slate-600">{{ ind.unit|default('—') or '—' }}</td>
+            <td class="px-4 py-2.5 whitespace-nowrap">
+              <span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">
+                {{ (ind.domain|default('economy')) | replace('_', ' ') }}
+              </span>
+            </td>
+            <td class="px-4 py-2.5 whitespace-nowrap text-right text-xs">
+              {% if ind.source_url|default('') %}
+              <a href="{{ ind.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ ind.source_name|default('Source') }} &nearr;</a>
+              {% else %}
+              <span class="text-slate-500">{{ ind.source_name|default('Official Dataset') }}</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="mt-2 text-xs text-slate-500">No national benchmark indicators recorded yet.</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
 <!-- Source Citations -->
 <section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-xs" aria-label="Source Citations">
   <div class="flex flex-wrap items-center justify-between gap-2">

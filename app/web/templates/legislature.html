@@ -1,0 +1,460 @@
+{% extends "base.html" %}
+{% set active_nav = active_nav|default('legislature') %}
+
+{% macro fmt_ngn(val) -%}
+{%- if val is none or val == '' -%}
+—
+{%- else -%}
+{%- set v = val | float -%}
+{%- if v >= 1000000000000 or v <= -1000000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000000) }}T
+{%- elif v >= 1000000000 or v <= -1000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000) }}B
+{%- elif v >= 1000000 or v <= -1000000 -%}
+₦{{ "%.1f"|format(v / 1000000) }}M
+{%- else -%}
+₦{{ "{:,.0f}".format(v) }}
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro fmt_date(val) -%}
+{%- if val is none or val == '' -%}
+—
+{%- elif val.strftime is defined -%}
+{{ val.strftime('%d %b %Y') }}
+{%- else -%}
+{{ val }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro bill_stage_badge(stage) -%}
+{%- set s = (stage or 'introduced') | lower -%}
+{%- if s in ['assented', 'passed'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>{{ s | replace('_', ' ') | title }}
+</span>
+{%- elif s in ['third_reading', 'committee', 'public_hearing', 'second_reading'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-sky-600"></span>{{ s | replace('_', ' ') | title }}
+</span>
+{%- elif s in ['withdrawn', 'lapsed'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-rose-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-rose-600"></span>{{ s | replace('_', ' ') | title }}
+</span>
+{%- else -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+  <span class="h-1.5 w-1.5 rounded-full bg-slate-500"></span>{{ s | replace('_', ' ') | title }}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro finding_kind_badge(kind) -%}
+{%- set k = (kind or 'reported_finding') | lower -%}
+{%- if k == 'formal_determination' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-emerald-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>Formal Determination
+</span>
+{%- elif k == 'pac_recommendation' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-sky-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-sky-600"></span>PAC Recommendation
+</span>
+{%- elif k == 'government_response' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-slate-700">
+  Government Response
+</span>
+{%- else -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-amber-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Reported Finding
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro followup_badge(status) -%}
+{%- set s = (status or 'awaiting_followup') | lower -%}
+{%- if s in ['implemented', 'resolved'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
+  {{ s | replace('_', ' ') | title }}
+</span>
+{%- elif s == 'corrective_action_announced' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800">
+  Corrective Action Announced
+</span>
+{%- elif s == 'disputed' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-rose-800">
+  Disputed
+</span>
+{%- else -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-amber-800">
+  {{ s | replace('_', ' ') | title }}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}National &amp; State Legislature, Bills &amp; Audit Oversight{% endblock %}
+
+{% block content %}
+{% set bill_list = bills|default([]) %}
+{% set audit_list = audits|default([]) %}
+{% set chamber_opts = chambers|default(()) %}
+{% set stage_opts = stages|default(()) %}
+{% set body_opts = oversight_bodies|default(()) %}
+{% set followup_opts = followup_statuses|default(()) %}
+{% set sel_chamber = selected_chamber|default('') or '' %}
+{% set sel_stage = selected_stage|default('') or '' %}
+{% set sel_body = selected_body|default('') or '' %}
+{% set sel_followup = selected_followup|default('') or '' %}
+{% set sel_q = q|default('') or '' %}
+
+{% set kpi = namespace(assented_passed=0, awaiting_followup=0) %}
+{% for row in bill_list %}
+  {% set b = row.bill if (row is mapping and 'bill' in row) else row %}
+  {% if (b.stage|default(''))|lower in ['assented', 'passed'] %}
+    {% set kpi.assented_passed = kpi.assented_passed + 1 %}
+  {% endif %}
+{% endfor %}
+{% for row in audit_list %}
+  {% set a = row.audit if (row is mapping and 'audit' in row) else row %}
+  {% if (a.followup_status|default(''))|lower == 'awaiting_followup' %}
+    {% set kpi.awaiting_followup = kpi.awaiting_followup + 1 %}
+  {% endif %}
+{% endfor %}
+
+<!-- Hero Header -->
+<div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+  <div class="max-w-3xl">
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+      Legislative &amp; Audit Accountability
+    </span>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+      Legislative Bills &amp; Oversight Findings
+    </h1>
+    <p class="mt-1.5 text-sm text-slate-600 leading-relaxed">
+      Source-attributed lifecycle tracking for National and State Assembly bills alongside Auditor-General (OAuGF), Public Accounts Committee (PAC), and legislative oversight findings.
+    </p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2 self-start shrink-0">
+    <a href="/decisions" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+      Executive Decisions &rarr;
+    </a>
+    <a href="/finance" class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 shadow-xs hover:bg-emerald-100 transition-colors">
+      Public Finance &rarr;
+    </a>
+  </div>
+</div>
+
+<!-- 4 KPI Cards -->
+<section class="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Legislative and oversight KPIs">
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Total Bills</span>
+      <span class="h-2 w-2 rounded-full bg-emerald-600"></span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-slate-900">{{ bill_list|length }}</p>
+    <p class="mt-1 text-xs text-slate-500">National &amp; state legislative bills</p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Assented / Passed</span>
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">Enacted</span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-emerald-700">{{ kpi.assented_passed }}</p>
+    <p class="mt-1 text-xs text-slate-500">Passed third reading or assented</p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Audit Findings</span>
+      <span class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">Oversight</span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-slate-900">{{ audit_list|length }}</p>
+    <p class="mt-1 text-xs text-slate-500">OAuGF, PAC &amp; committee queries</p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Awaiting Follow-Up</span>
+      <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">Open</span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-amber-800">{{ kpi.awaiting_followup }}</p>
+    <p class="mt-1 text-xs text-slate-500">Findings pending documented response</p>
+  </div>
+</section>
+
+<!-- Filter Bar -->
+<section class="mt-5 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs" aria-label="Filter bills and audit findings">
+  <form action="/legislature" method="get" class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+    <div class="sm:col-span-4">
+      <label for="leg-filter-q" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Search Bills &amp; Findings</label>
+      <input
+        id="leg-filter-q"
+        name="q"
+        type="search"
+        value="{{ sel_q }}"
+        placeholder="Search title, bill number, canonical UID, or summary..."
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      />
+    </div>
+
+    <div class="sm:col-span-3">
+      <label for="leg-filter-chamber" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Chamber</label>
+      <select
+        id="leg-filter-chamber"
+        name="chamber"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Chambers</option>
+        {% for ch in chamber_opts %}
+        <option value="{{ ch }}" {{ 'selected' if sel_chamber == ch else '' }}>{{ ch | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="sm:col-span-3">
+      <label for="leg-filter-stage" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Bill Stage</label>
+      <select
+        id="leg-filter-stage"
+        name="stage"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Stages</option>
+        {% for st in stage_opts %}
+        <option value="{{ st }}" {{ 'selected' if sel_stage == st else '' }}>{{ st | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="sm:col-span-12 lg:col-span-2 flex items-center gap-2">
+      <button type="submit" class="flex-1 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Filter
+      </button>
+      <a href="/legislature" class="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 transition-colors">
+        Clear
+      </a>
+    </div>
+
+    {% if body_opts or followup_opts %}
+    <div class="sm:col-span-6">
+      <label for="leg-filter-body" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Oversight Body</label>
+      <select
+        id="leg-filter-body"
+        name="oversight_body"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Oversight Bodies</option>
+        {% for bd in body_opts %}
+        <option value="{{ bd }}" {{ 'selected' if sel_body == bd else '' }}>
+          {{ bd | upper if bd in ['oaugf', 'pac'] else (bd | replace('_', ' ') | title) }}
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="sm:col-span-6">
+      <label for="leg-filter-followup" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Audit Follow-Up Status</label>
+      <select
+        id="leg-filter-followup"
+        name="followup_status"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Follow-Up Statuses</option>
+        {% for fs in followup_opts %}
+        <option value="{{ fs }}" {{ 'selected' if sel_followup == fs else '' }}>{{ fs | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endif %}
+  </form>
+</section>
+
+<!-- Legislative Bills Lifecycle Table -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Legislative Bills Lifecycle">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Legislative Bills Lifecycle</h2>
+      <p class="text-xs text-slate-500">Indexed National Assembly and State House of Assembly bills from introduction to presidential/governor assent.</p>
+    </div>
+    <span class="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold tabular-nums text-emerald-800">
+      {{ bill_list|length }} bill{{ '' if bill_list|length == 1 else 's' }}
+    </span>
+  </div>
+
+  {% if bill_list %}
+  <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200">
+    <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+      <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+        <tr>
+          <th class="px-4 py-3">Canonical UID</th>
+          <th class="px-4 py-3">Bill No.</th>
+          <th class="px-4 py-3">Title &amp; Committee</th>
+          <th class="px-4 py-3">Chamber</th>
+          <th class="px-4 py-3">Stage</th>
+          <th class="px-4 py-3">Sponsor</th>
+          <th class="px-4 py-3">Last Action</th>
+          <th class="px-4 py-3 text-right">Source</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100 bg-white">
+        {% for row in bill_list %}
+          {% set bill = row.bill if (row is mapping and 'bill' in row) else row %}
+          {% set sponsor_name = row.get('sponsor_name') if row is mapping else bill.sponsor_name|default(none) %}
+          {% set sponsor_slug = row.get('sponsor_slug') if row is mapping else bill.sponsor_slug|default(none) %}
+          {% set committee_name = row.get('committee_name', '') if row is mapping else bill.committee_name|default('') %}
+        <tr class="hover:bg-slate-50/70 transition-colors">
+          <td class="px-4 py-3 whitespace-nowrap">
+            {% if bill.canonical_uid|default('') %}
+            <span class="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+              {{ bill.canonical_uid }}
+            </span>
+            {% else %}
+            <span class="text-xs text-slate-400">—</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap font-mono text-xs font-semibold text-slate-800">
+            {{ bill.bill_number|default('—') or '—' }}
+          </td>
+          <td class="px-4 py-3 min-w-[240px]">
+            <p class="font-semibold text-slate-900">{{ bill.title }}</p>
+            {% if committee_name %}
+            <p class="mt-0.5 text-xs text-slate-500">Committee: {{ committee_name }}</p>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap text-xs font-medium text-slate-700 capitalize">
+            {{ (bill.chamber|default('senate')) | replace('_', ' ') }}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap">
+            {{ bill_stage_badge(bill.stage|default('introduced')) }}
+          </td>
+          <td class="px-4 py-3 text-xs">
+            {% if sponsor_name and sponsor_slug %}
+            <a href="/officials/{{ sponsor_slug }}" class="font-semibold text-emerald-700 hover:underline">{{ sponsor_name }}</a>
+            {% elif sponsor_name %}
+            <span class="font-medium text-slate-800">{{ sponsor_name }}</span>
+            {% else %}
+            <span class="text-slate-400">—</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap text-xs tabular-nums text-slate-600">
+            {{ fmt_date(bill.last_action_on|default(none)) }}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap text-right text-xs">
+            {% if bill.source_url|default('') %}
+            <a href="{{ bill.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">
+              {{ bill.source_name|default('Source') }} &nearr;
+            </a>
+            {% else %}
+            <span class="text-slate-500">{{ bill.source_name|default('Record') }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-8 text-center">
+    <p class="text-sm font-semibold text-slate-800">No legislative bills match the current filters.</p>
+    <p class="mt-1 text-xs text-slate-500">Adjust the chamber, stage, or search query to inspect tracked bills.</p>
+  </div>
+  {% endif %}
+</section>
+
+<!-- Audit & Oversight Findings Table -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Audit and Oversight Findings">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Audit &amp; Oversight Findings</h2>
+      <p class="text-xs text-slate-500">Auditor-General reports, Public Accounts Committee inquiries, and institutional oversight determinations.</p>
+    </div>
+    <span class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold tabular-nums text-slate-700">
+      {{ audit_list|length }} finding{{ '' if audit_list|length == 1 else 's' }}
+    </span>
+  </div>
+
+  <!-- Epistemic Distinction Callout -->
+  <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-xs text-amber-950 flex items-start gap-2.5" role="note">
+    <span class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-600 text-[10px] font-bold text-white" aria-hidden="true">!</span>
+    <p class="leading-relaxed">
+      <strong>Evidentiary Distinction:</strong> A <em>Reported Finding</em> reflects an audit query or committee allegation awaiting verification or response, and is distinct from a <em>Formal Determination</em> or adjudicated recovery order.
+    </p>
+  </div>
+
+  {% if audit_list %}
+  <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200">
+    <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+      <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+        <tr>
+          <th class="px-4 py-3">Canonical UID</th>
+          <th class="px-4 py-3">Oversight Body</th>
+          <th class="px-4 py-3">Finding Title</th>
+          <th class="px-4 py-3">Finding Kind</th>
+          <th class="px-4 py-3 text-right">Amount (NGN)</th>
+          <th class="px-4 py-3">Follow-Up Status</th>
+          <th class="px-4 py-3">Linked Institution / Project</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100 bg-white">
+        {% for row in audit_list %}
+          {% set audit = row.audit if (row is mapping and 'audit' in row) else row %}
+          {% set inst_name = row.get('institution_name', '') if row is mapping else audit.institution_name|default('') %}
+          {% set proj_slug = row.get('project_slug') if row is mapping else audit.project_slug|default(none) %}
+          {% set obody = (audit.oversight_body|default('oaugf')) | lower %}
+        <tr class="hover:bg-slate-50/70 transition-colors">
+          <td class="px-4 py-3 whitespace-nowrap">
+            {% if audit.canonical_uid|default('') %}
+            <span class="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+              {{ audit.canonical_uid }}
+            </span>
+            {% else %}
+            <span class="text-xs text-slate-400">—</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap">
+            <span class="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+              {{ obody | upper if obody in ['oaugf', 'pac'] else (obody | replace('_', ' ') | title) }}
+            </span>
+          </td>
+          <td class="px-4 py-3 min-w-[240px]">
+            <p class="font-semibold text-slate-900">{{ audit.title }}</p>
+            {% if audit.source_url|default('') %}
+            <a href="{{ audit.source_url }}" target="_blank" rel="noopener noreferrer" class="mt-0.5 inline-block text-[11px] font-medium text-emerald-700 hover:underline">
+              {{ audit.source_name|default('Source') }} &nearr;
+            </a>
+            {% elif audit.source_name|default('') %}
+            <span class="mt-0.5 inline-block text-[11px] text-slate-500">{{ audit.source_name }}</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap">
+            {{ finding_kind_badge(audit.finding_kind|default('reported_finding')) }}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap text-right font-semibold tabular-nums text-slate-900">
+            {{ fmt_ngn(audit.amount_ngn|default(none)) }}
+          </td>
+          <td class="px-4 py-3 whitespace-nowrap">
+            {{ followup_badge(audit.followup_status|default('awaiting_followup')) }}
+          </td>
+          <td class="px-4 py-3 text-xs">
+            {% if inst_name %}
+            <p class="font-medium text-slate-800">{{ inst_name }}</p>
+            {% endif %}
+            {% if proj_slug %}
+            <a href="/projects/{{ proj_slug }}" class="mt-0.5 inline-block font-semibold text-emerald-700 hover:underline">
+              Linked Project &rarr;
+            </a>
+            {% elif not inst_name %}
+            <span class="text-slate-400">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-8 text-center">
+    <p class="text-sm font-semibold text-slate-800">No audit or oversight findings match the current filters.</p>
+    <p class="mt-1 text-xs text-slate-500">Adjust your search or oversight filters to view recorded audit queries and determinations.</p>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

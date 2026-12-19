@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlmodel import Session, select
 
+from app.embeddings.store import semantic_search
 from app.models import (
     ActivityEvent,
     AdminRegion,
@@ -27,6 +28,7 @@ from app.models import (
     ProjectOfficialAttribution,
     ProjectOrganizationRole,
     ProjectStatusEvent,
+    TextEmbedding,
     utcnow,
 )
 from app.people.temporal import judicial_retirement_alerts
@@ -2412,11 +2414,49 @@ def _answer_electoral_history(
     }
 
 
+def _maybe_attach_semantic_matches(
+    session: Session,
+    result: dict[str, Any],
+    *,
+    query_vector: Sequence[float] | None,
+    embedding_model: str | None,
+    limit: int,
+) -> dict[str, Any]:
+    if query_vector is None or not embedding_model:
+        return result
+    cleaned_model = embedding_model.strip()
+    if not cleaned_model or not query_vector:
+        return result
+    has_embeddings = (
+        session.exec(
+            select(TextEmbedding.id)
+            .where(TextEmbedding.model == cleaned_model)
+            .limit(1)
+        ).first()
+        is not None
+    )
+    if not has_embeddings:
+        return result
+    try:
+        matches = semantic_search(
+            session,
+            query_vector,
+            model=cleaned_model,
+            top_k=limit,
+        )
+    except ValueError:
+        return result
+    result["semantic_matches"] = matches
+    return result
+
+
 def ask_gov_insights(
     session: Session,
     query: str,
     *,
     limit: int = 8,
+    query_vector: Sequence[float] | None = None,
+    embedding_model: str | None = None,
 ) -> dict[str, Any]:
     """Answer civic questions deterministically using verified, source-attributed DB records only."""
     q = (query or "").strip()
@@ -2452,77 +2492,81 @@ def ask_gov_insights(
         positions_by_official[pos.official_id].append(pos)
 
     if intent == "cross_institution_overlap":
-        return _answer_cross_institution(
+        result = _answer_cross_institution(
             q, ql, facets, verified_officials, positions_by_official, insts, regions, safe_limit
         )
-
-    if intent == "lga_and_seats":
-        return _answer_lga_and_seats(
+    elif intent == "lga_and_seats":
+        result = _answer_lga_and_seats(
             session, q, ql, verified_officials, positions, insts, regions, seats, safe_limit
         )
-
-    activities = (
-        list(session.exec(select(ActivityEvent).where(ActivityEvent.official_id.in_(list(verified_officials)))))
-        if verified_officials
-        else []
-    )
-
-    if intent == "civic_activities":
-        return _answer_civic_activities(q, ql, verified_officials, insts, activities, safe_limit)
-
-    if intent == "public_finance":
-        return _answer_public_finance(
-            session, q, ql, verified_officials, insts, regions, safe_limit
+    else:
+        activities = (
+            list(session.exec(select(ActivityEvent).where(ActivityEvent.official_id.in_(list(verified_officials)))))
+            if verified_officials
+            else []
         )
 
-    if intent == "electoral_history":
-        return _answer_electoral_history(
-            session, q, ql, verified_officials, insts, regions, seats, safe_limit
-        )
+        if intent == "civic_activities":
+            result = _answer_civic_activities(q, ql, verified_officials, insts, activities, safe_limit)
+        elif intent == "public_finance":
+            result = _answer_public_finance(
+                session, q, ql, verified_officials, insts, regions, safe_limit
+            )
+        elif intent == "electoral_history":
+            result = _answer_electoral_history(
+                session, q, ql, verified_officials, insts, regions, seats, safe_limit
+            )
+        elif intent == "officeholder_timeline":
+            result = _answer_officeholder_timeline(
+                q, ql, verified_officials, positions, positions_by_official, insts, regions, seats, activities, safe_limit
+            )
+        else:
+            verified_projects = list(
+                session.exec(
+                    select(GovernmentProject).where(GovernmentProject.publication_status == "verified")
+                )
+            )
+            verified_decisions = list(
+                session.exec(
+                    select(GovernmentDecision).where(GovernmentDecision.publication_status == "verified")
+                )
+            )
+            verified_policies = list(
+                session.exec(
+                    select(PolicyRegulation).where(PolicyRegulation.publication_status == "verified")
+                )
+            )
+            facts, citation_pairs = _general_lookup_facts(
+                q,
+                ql,
+                verified_officials,
+                positions_by_official,
+                insts,
+                seats,
+                activities,
+                safe_limit,
+                projects=verified_projects,
+                decisions=verified_decisions,
+                policies=verified_policies,
+            )
+            answer = (
+                f"Found {len(facts)} verified record(s) matching '{q}'."
+                if facts
+                else f"No verified records in Gov Insights matched '{q}'."
+            )
+            result = {
+                "query": q,
+                "intent": "general_lookup",
+                "answer": answer,
+                "facts": facts,
+                "citations": _dedupe_citations(citation_pairs),
+                "limitations": _ASK_LIMITATIONS_TEXT,
+            }
 
-    if intent == "officeholder_timeline":
-        return _answer_officeholder_timeline(
-            q, ql, verified_officials, positions, positions_by_official, insts, regions, seats, activities, safe_limit
-        )
-
-    verified_projects = list(
-        session.exec(
-            select(GovernmentProject).where(GovernmentProject.publication_status == "verified")
-        )
+    return _maybe_attach_semantic_matches(
+        session,
+        result,
+        query_vector=query_vector,
+        embedding_model=embedding_model,
+        limit=safe_limit,
     )
-    verified_decisions = list(
-        session.exec(
-            select(GovernmentDecision).where(GovernmentDecision.publication_status == "verified")
-        )
-    )
-    verified_policies = list(
-        session.exec(
-            select(PolicyRegulation).where(PolicyRegulation.publication_status == "verified")
-        )
-    )
-    facts, citation_pairs = _general_lookup_facts(
-        q,
-        ql,
-        verified_officials,
-        positions_by_official,
-        insts,
-        seats,
-        activities,
-        safe_limit,
-        projects=verified_projects,
-        decisions=verified_decisions,
-        policies=verified_policies,
-    )
-    answer = (
-        f"Found {len(facts)} verified record(s) matching '{q}'."
-        if facts
-        else f"No verified records in Gov Insights matched '{q}'."
-    )
-    return {
-        "query": q,
-        "intent": "general_lookup",
-        "answer": answer,
-        "facts": facts,
-        "citations": _dedupe_citations(citation_pairs),
-        "limitations": _ASK_LIMITATIONS_TEXT,
-    }

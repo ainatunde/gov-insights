@@ -22,6 +22,7 @@ from app.models import (
     FINANCIAL_STAGE_KINDS,
     ActivityEvent,
     AdminRegion,
+    AuditFinding,
     BudgetAllocation,
     CuratedItem,
     CuratedItemOfficial,
@@ -32,6 +33,7 @@ from app.models import (
     GovernmentDecision,
     GovernmentProject,
     Institution,
+    LegislativeBill,
     OfficeMove,
     OfficeSeat,
     Official,
@@ -177,6 +179,15 @@ REPORT_CATALOG: dict[str, dict[str, str]] = {
         "summary": (
             "FEC, SEC, NEC approvals, presidential directives, executive orders, "
             "and implementation follow-up status."
+        ),
+    },
+    "legislative-oversight-report": {
+        "title": "National Assembly Bills, Oversight & Audit Monitor",
+        "cadence": "Weekly",
+        "audience": "Law Firms, NGOs, Media, Corporate Affairs, Researchers",
+        "summary": (
+            "Legislative bills lifecycle across chambers, committee referrals, "
+            "Auditor-General and PAC oversight findings, and follow-up status."
         ),
     },
 }
@@ -4051,6 +4062,465 @@ def _build_decisions_governance_monitor(
     }
 
 
+_FINDING_KIND_LABELS: dict[str, str] = {
+    "reported_finding": "Reported Finding (Preliminary / Audit Query)",
+    "pac_recommendation": "PAC Recommendation",
+    "formal_determination": "Formal Determination (Adjudicated / Binding)",
+    "government_response": "Government Response",
+}
+
+
+def _bill_stage_color(stage: str) -> tuple[int, int, int]:
+    norm = (stage or "").strip().lower()
+    if norm in {"passed", "assented"}:
+        return _EMERALD
+    if norm in {"withdrawn", "lapsed"}:
+        return _RED_TEXT
+    if norm in {"committee", "public_hearing", "third_reading"}:
+        return _AMBER_TEXT
+    return _SLATE_600
+
+
+def _audit_finding_color(finding: AuditFinding) -> tuple[int, int, int]:
+    followup = (finding.followup_status or "").strip().lower()
+    kind = (finding.finding_kind or "").strip().lower()
+    if followup in {"implemented", "resolved"}:
+        return _EMERALD
+    if kind == "formal_determination" or followup == "disputed":
+        return _RED_TEXT
+    if kind == "reported_finding" or followup == "awaiting_followup":
+        return _AMBER_TEXT
+    return _SLATE_600
+
+
+def _render_audit_finding_blocks(
+    pdf: _BriefPDF,
+    findings: list[AuditFinding],
+    institutions: dict[int, Institution],
+    projects_by_id: dict[int, GovernmentProject],
+    *,
+    empty_message: str,
+) -> None:
+    if not findings:
+        _render_empty(pdf, empty_message)
+        return
+    for finding in findings:
+        inst = institutions.get(finding.institution_id) if finding.institution_id is not None else None
+        proj = projects_by_id.get(finding.project_id) if finding.project_id is not None else None
+        uid_prefix = f"[{finding.canonical_uid}] " if finding.canonical_uid else ""
+        kind_label = _FINDING_KIND_LABELS.get(
+            finding.finding_kind, finding.finding_kind.replace("_", " ").title()
+        )
+        meta_parts = [
+            f"Classification: {kind_label}",
+            f"Oversight Body: {finding.oversight_body.replace('_', ' ').upper()}",
+            f"Follow-Up: {finding.followup_status.replace('_', ' ').upper()}",
+            f"Report Date: {_fmt_date(finding.report_date)}",
+        ]
+        if finding.fiscal_year is not None:
+            meta_parts.append(f"FY {finding.fiscal_year}")
+
+        body_parts: list[str] = []
+        if finding.amount_ngn is not None:
+            amount_prefix = (
+                "Determined Amount"
+                if finding.finding_kind == "formal_determination"
+                else "Reported / Queried Amount"
+            )
+            body_parts.append(f"{amount_prefix}: {_fmt_ngn(finding.amount_ngn)}")
+        if inst is not None:
+            body_parts.append(f"Institution: {inst.name}")
+        if proj is not None:
+            body_parts.append(f"Linked Project: {proj.title}")
+        if finding.summary:
+            body_parts.append(finding.summary)
+
+        _render_item_block(
+            pdf,
+            heading=f"{uid_prefix}{finding.title}",
+            meta="  |  ".join(meta_parts),
+            body=" | ".join(body_parts) if body_parts else None,
+            citation=_fmt_citation(finding.source_name, finding.source_url, finding.report_date),
+            status_color=_audit_finding_color(finding),
+        )
+
+
+def _build_legislative_oversight_report(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    """Build the National Assembly Bills, Oversight & Audit Monitor."""
+    bills = list(
+        session.exec(
+            select(LegislativeBill)
+            .where(LegislativeBill.publication_status == "verified")
+            .order_by(
+                desc(LegislativeBill.last_action_on),
+                desc(LegislativeBill.assented_on),
+                desc(LegislativeBill.introduced_on),
+                desc(LegislativeBill.created_at),
+                desc(LegislativeBill.id),
+            )
+        )
+    )
+    period_bills = (
+        list(
+            session.exec(
+                select(LegislativeBill)
+                .where(
+                    LegislativeBill.publication_status == "verified",
+                    *_date_or_dt_clauses(
+                        LegislativeBill.last_action_on,
+                        LegislativeBill.created_at,
+                        period_start,
+                        period_end,
+                    ),
+                )
+                .order_by(desc(LegislativeBill.last_action_on), desc(LegislativeBill.created_at))
+            )
+        )
+        if (period_start is not None or period_end is not None)
+        else bills
+    )
+
+    findings = list(
+        session.exec(
+            select(AuditFinding)
+            .where(AuditFinding.publication_status == "verified")
+            .order_by(
+                desc(AuditFinding.report_date),
+                desc(AuditFinding.fiscal_year),
+                desc(AuditFinding.created_at),
+                desc(AuditFinding.id),
+            )
+        )
+    )
+    period_findings = (
+        list(
+            session.exec(
+                select(AuditFinding)
+                .where(
+                    AuditFinding.publication_status == "verified",
+                    *_date_or_dt_clauses(
+                        AuditFinding.report_date,
+                        AuditFinding.created_at,
+                        period_start,
+                        period_end,
+                    ),
+                )
+                .order_by(desc(AuditFinding.report_date), desc(AuditFinding.created_at))
+            )
+        )
+        if (period_start is not None or period_end is not None)
+        else findings
+    )
+
+    sponsor_ids = {b.sponsor_official_id for b in bills if b.sponsor_official_id is not None}
+    sponsors = _officials_map(session, sponsor_ids)
+
+    inst_ids = {
+        b.committee_institution_id for b in bills if b.committee_institution_id is not None
+    } | {f.institution_id for f in findings if f.institution_id is not None}
+    institutions = _institutions_map(session, inst_ids)
+
+    region_ids = {b.region_id for b in bills if b.region_id is not None}
+    regions_by_id = (
+        {
+            r.id: r
+            for r in session.exec(select(AdminRegion).where(AdminRegion.id.in_(list(region_ids))))
+            if r.id is not None
+        }
+        if region_ids
+        else {}
+    )
+
+    proj_ids = {f.project_id for f in findings if f.project_id is not None}
+    projects_by_id = (
+        {
+            p.id: p
+            for p in session.exec(
+                select(GovernmentProject).where(
+                    GovernmentProject.id.in_(list(proj_ids)),
+                    GovernmentProject.publication_status == "verified",
+                )
+            )
+            if p.id is not None
+        }
+        if proj_ids
+        else {}
+    )
+
+    chamber_counts: dict[str, int] = defaultdict(int)
+    stage_counts: dict[str, int] = defaultdict(int)
+    for b in bills:
+        chamber_counts[b.chamber] += 1
+        stage_counts[b.stage] += 1
+
+    committee_bills = [
+        b
+        for b in bills
+        if b.stage in {"committee", "public_hearing"} or b.committee_institution_id is not None
+    ]
+    passed_assented_bills = [b for b in bills if b.stage in {"passed", "assented"}]
+
+    reported_findings = [f for f in findings if f.finding_kind == "reported_finding"]
+    formal_determinations = [f for f in findings if f.finding_kind == "formal_determination"]
+    pac_recommendations = [f for f in findings if f.finding_kind == "pac_recommendation"]
+    government_responses = [f for f in findings if f.finding_kind == "government_response"]
+    non_determination_findings = [
+        f for f in findings if f.finding_kind != "formal_determination"
+    ]
+
+    finding_kind_counts: dict[str, int] = defaultdict(int)
+    finding_kind_amounts: dict[str, float] = defaultdict(float)
+    oversight_body_counts: dict[str, int] = defaultdict(int)
+    followup_status_counts: dict[str, int] = defaultdict(int)
+    for f in findings:
+        finding_kind_counts[f.finding_kind] += 1
+        if f.amount_ngn is not None:
+            finding_kind_amounts[f.finding_kind] += float(f.amount_ngn)
+        oversight_body_counts[f.oversight_body] += 1
+        followup_status_counts[f.followup_status] += 1
+
+    open_followup_count = sum(
+        1 for f in findings if f.followup_status in {"awaiting_followup", "disputed"}
+    )
+
+    _render_kpis(
+        pdf,
+        [
+            ("Verified Bills", len(bills)),
+            ("Passed / Assented", len(passed_assented_bills)),
+            ("Reported Findings", len(reported_findings)),
+            ("Formal Determinations", len(formal_determinations)),
+            ("Open Follow-Up", open_followup_count),
+        ],
+    )
+
+    _render_section_header(
+        pdf,
+        "1. Legislative Bills Lifecycle Across Chambers",
+        "Verified National and State Assembly bills by chamber, legislative stage, sponsor, and committee referral.",
+    )
+    if bills:
+        chamber_rows = [
+            [chamber.replace("_", " ").title(), str(cnt)]
+            for chamber, cnt in sorted(chamber_counts.items())
+        ]
+        _render_table(
+            pdf,
+            ["Chamber", "Verified Bills"],
+            chamber_rows,
+            [0.72, 0.28],
+        )
+        for bill in bills[:15]:
+            sponsor = sponsors.get(bill.sponsor_official_id) if bill.sponsor_official_id is not None else None
+            committee = (
+                institutions.get(bill.committee_institution_id)
+                if bill.committee_institution_id is not None
+                else None
+            )
+            region = regions_by_id.get(bill.region_id) if bill.region_id is not None else None
+            prefix_parts: list[str] = []
+            if bill.canonical_uid:
+                prefix_parts.append(bill.canonical_uid)
+            if bill.bill_number:
+                prefix_parts.append(bill.bill_number)
+            prefix = f"[{' | '.join(prefix_parts)}] " if prefix_parts else ""
+
+            meta_parts = [
+                f"Chamber: {bill.chamber.replace('_', ' ').title()}",
+                f"Stage: {bill.stage.replace('_', ' ').upper()}",
+                f"Last Action: {_fmt_date(bill.last_action_on or bill.introduced_on)}",
+            ]
+            if bill.assented_on is not None:
+                meta_parts.append(f"Assented: {_fmt_date(bill.assented_on)}")
+
+            body_parts = [f"Sector: {bill.sector.replace('_', ' ').title()}"]
+            if sponsor is not None:
+                body_parts.append(f"Sponsor: {sponsor.name}")
+            if committee is not None:
+                body_parts.append(f"Committee: {committee.name}")
+            if region is not None:
+                body_parts.append(f"Jurisdiction: {region.name}")
+            if bill.summary:
+                body_parts.append(bill.summary)
+
+            _render_item_block(
+                pdf,
+                heading=f"{prefix}{bill.title}",
+                meta="  |  ".join(meta_parts),
+                body=" | ".join(body_parts),
+                citation=_fmt_citation(
+                    bill.source_name,
+                    bill.source_url,
+                    bill.last_action_on or bill.assented_on or bill.introduced_on,
+                ),
+                status_color=_bill_stage_color(bill.stage),
+            )
+    else:
+        _render_empty(pdf, "No verified legislative bills recorded.")
+
+    _render_section_header(
+        pdf,
+        "2. Committee Referrals & Public Hearings",
+        "Legislative bills referred to committees or advancing through public hearings.",
+    )
+    if committee_bills:
+        committee_rows: list[list[str]] = []
+        for bill in committee_bills[:15]:
+            committee = (
+                institutions.get(bill.committee_institution_id)
+                if bill.committee_institution_id is not None
+                else None
+            )
+            committee_rows.append(
+                [
+                    bill.bill_number or bill.canonical_uid or "-",
+                    bill.title,
+                    bill.chamber.replace("_", " ").title(),
+                    committee.name if committee is not None else "Unassigned",
+                    bill.stage.replace("_", " ").title(),
+                    _fmt_date(bill.last_action_on or bill.introduced_on),
+                ]
+            )
+        _render_table(
+            pdf,
+            ["Bill No.", "Title", "Chamber", "Committee", "Stage", "Last Action"],
+            committee_rows,
+            [0.12, 0.30, 0.14, 0.20, 0.12, 0.12],
+        )
+    else:
+        _render_empty(pdf, "No verified committee referrals or public hearing bills recorded.")
+
+    _render_section_header(
+        pdf,
+        "3. Reported Audit Findings & PAC Recommendations (Non-Determination)",
+        "Preliminary reported findings (reported_finding), PAC recommendations, and responses - distinct from formal adjudicated determinations.",
+    )
+    _render_audit_finding_blocks(
+        pdf,
+        non_determination_findings[:15],
+        institutions,
+        projects_by_id,
+        empty_message="No verified reported audit findings, PAC recommendations, or government responses recorded.",
+    )
+
+    _render_section_header(
+        pdf,
+        "4. Formal Determinations (Adjudicated / Binding Rulings)",
+        "Verified formal determinations (formal_determination) separated from preliminary audit queries and reported findings.",
+    )
+    _render_audit_finding_blocks(
+        pdf,
+        formal_determinations[:15],
+        institutions,
+        projects_by_id,
+        empty_message="No verified formal determinations recorded; logged oversight items remain reported findings or recommendations.",
+    )
+
+    _render_section_header(
+        pdf,
+        "5. Oversight Follow-Up Status & Classification Tracker",
+        "Comparison of reported findings vs. formal determinations, oversight body breakdown, and follow-up status.",
+    )
+    if findings:
+        classification_rows = []
+        for kind in (
+            "reported_finding",
+            "pac_recommendation",
+            "government_response",
+            "formal_determination",
+        ):
+            cnt = finding_kind_counts.get(kind, 0)
+            amt = finding_kind_amounts.get(kind, 0.0)
+            classification_rows.append(
+                [
+                    _FINDING_KIND_LABELS.get(kind, kind.replace("_", " ").title()),
+                    str(cnt),
+                    _fmt_ngn(amt, compact=True) if amt > 0 else "N/A",
+                ]
+            )
+        for kind, cnt in sorted(finding_kind_counts.items()):
+            if kind not in _FINDING_KIND_LABELS:
+                amt = finding_kind_amounts.get(kind, 0.0)
+                classification_rows.append(
+                    [
+                        kind.replace("_", " ").title(),
+                        str(cnt),
+                        _fmt_ngn(amt, compact=True) if amt > 0 else "N/A",
+                    ]
+                )
+        _render_table(
+            pdf,
+            ["Finding Classification", "Count", "Recorded Amount (NGN)"],
+            classification_rows,
+            [0.56, 0.16, 0.28],
+        )
+
+        followup_rows = [
+            [
+                f.title,
+                _FINDING_KIND_LABELS.get(f.finding_kind, f.finding_kind.replace("_", " ").title()),
+                f.oversight_body.replace("_", " ").upper(),
+                _fmt_ngn(f.amount_ngn, compact=True) if f.amount_ngn is not None else "N/A",
+                f.followup_status.replace("_", " ").title(),
+                _fmt_date(f.report_date),
+            ]
+            for f in findings[:15]
+        ]
+        _render_table(
+            pdf,
+            ["Finding Title", "Classification", "Body", "Amount", "Follow-Up Status", "Date"],
+            followup_rows,
+            [0.28, 0.24, 0.10, 0.12, 0.15, 0.11],
+        )
+    else:
+        _render_empty(pdf, "No verified audit or oversight findings recorded for follow-up tracking.")
+
+    _render_coverage_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        notes=[
+            (
+                f"Registry includes {len(bills)} verified LegislativeBill record(s) "
+                f"({len(period_bills)} updated/logged inside the reporting window) and "
+                f"{len(findings)} verified AuditFinding record(s) "
+                f"({len(period_findings)} dated/logged inside the reporting window)."
+            ),
+            (
+                "Methodological distinction: 'reported_finding' captures preliminary or published "
+                "audit queries and observations (e.g., OAUGF/PAC reports) and does not constitute a "
+                "binding liability; only items classified as 'formal_determination' represent "
+                "adjudicated or formally resolved determinations."
+            ),
+        ],
+    )
+
+    return {
+        "verified_bills": len(bills),
+        "period_bills": len(period_bills),
+        "committee_bills": len(committee_bills),
+        "passed_assented_bills": len(passed_assented_bills),
+        "verified_findings": len(findings),
+        "period_findings": len(period_findings),
+        "reported_findings": len(reported_findings),
+        "pac_recommendations": len(pac_recommendations),
+        "government_responses": len(government_responses),
+        "formal_determinations": len(formal_determinations),
+        "open_followup_count": open_followup_count,
+        "by_bill_chamber": dict(sorted(chamber_counts.items())),
+        "by_bill_stage": dict(sorted(stage_counts.items())),
+        "by_finding_kind": dict(sorted(finding_kind_counts.items())),
+        "by_oversight_body": dict(sorted(oversight_body_counts.items())),
+        "by_followup_status": dict(sorted(followup_status_counts.items())),
+    }
+
+
 _BUILDERS = {
     "nigeria-government-brief": _build_nigeria_government_brief,
     "appointments-tracker": _build_appointments_tracker,
@@ -4066,6 +4536,7 @@ _BUILDERS = {
     "investment-commitments-report": _build_investment_commitments_report,
     "commitment-followup-report": _build_commitment_followup_report,
     "decisions-governance-monitor": _build_decisions_governance_monitor,
+    "legislative-oversight-report": _build_legislative_oversight_report,
 }
 
 

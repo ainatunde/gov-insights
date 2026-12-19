@@ -23,18 +23,31 @@ from app.auth.entitlements import Feature, features_for, require_entitlement, re
 from app.net.safe_url import UnsafeUrlError
 from app.database import get_session
 from app.documents.service import source_health_summary
+from app.governance.specialized import (
+    diplomatic_country_profiles,
+    regional_indicators_comparison,
+)
 from app.guardian.checks import run_all_checks
 from app.models import (
+    AUDIT_FOLLOWUP_STATUSES,
+    AUDIT_OVERSIGHT_BODIES,
+    BILL_CHAMBERS,
+    BILL_STAGES,
     DECISION_IMPLEMENTATION_STATUSES,
     DECISION_KINDS,
+    DIPLOMATIC_ENGAGEMENT_KINDS,
     DOCUMENT_KINDS,
     DOCUMENT_STATUSES,
+    JUDICIAL_CASE_KINDS,
+    JUDICIAL_DISPOSITIONS,
     POLICY_KINDS,
     POLICY_STATUSES,
     ActivityEvent,
     AdminRegion,
+    AuditFinding,
     BudgetAllocation,
     CuratedItem,
+    DiplomaticEngagement,
     DocumentEntityLink,
     DocumentVersion,
     EducationRecord,
@@ -44,6 +57,8 @@ from app.models import (
     GovernmentDecision,
     GovernmentProject,
     Institution,
+    JudicialCase,
+    LegislativeBill,
     OfficeMove,
     Official,
     PartyMembership,
@@ -1091,3 +1106,113 @@ def api_follow_the_money(
         region_slug=region_slug,
         institution_slug=institution_slug,
     )
+
+
+@router.get("/bills")
+def api_bills_list(
+    chamber: str = Query(default=""),
+    stage: str = Query(default=""),
+    q: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    stmt = select(LegislativeBill).where(LegislativeBill.publication_status == "verified")
+    if chamber and chamber in BILL_CHAMBERS:
+        stmt = stmt.where(LegislativeBill.chamber == chamber)
+    if stage and stage in BILL_STAGES:
+        stmt = stmt.where(LegislativeBill.stage == stage)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            (LegislativeBill.title.ilike(like)) | (LegislativeBill.bill_number.ilike(like))
+        )
+    rows = list(
+        session.exec(
+            stmt.order_by(LegislativeBill.last_action_on.desc(), LegislativeBill.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+    return {"total": len(rows), "items": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.get("/cases")
+def api_cases_list(
+    case_kind: str = Query(default=""),
+    disposition_status: str = Query(default=""),
+    published_only: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    stmt = select(JudicialCase).where(JudicialCase.publication_status == "verified")
+    if case_kind and case_kind in JUDICIAL_CASE_KINDS:
+        stmt = stmt.where(JudicialCase.case_kind == case_kind)
+    if disposition_status and disposition_status in JUDICIAL_DISPOSITIONS:
+        stmt = stmt.where(JudicialCase.disposition_status == disposition_status)
+    if published_only:
+        stmt = stmt.where(JudicialCase.is_published_judgment == True)  # noqa: E712
+    rows = list(
+        session.exec(
+            stmt.order_by(JudicialCase.decided_on.desc(), JudicialCase.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+    return {"total": len(rows), "items": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.get("/audits")
+def api_audits_list(
+    oversight_body: str = Query(default=""),
+    followup_status: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    stmt = select(AuditFinding).where(AuditFinding.publication_status == "verified")
+    if oversight_body and oversight_body in AUDIT_OVERSIGHT_BODIES:
+        stmt = stmt.where(AuditFinding.oversight_body == oversight_body)
+    if followup_status and followup_status in AUDIT_FOLLOWUP_STATUSES:
+        stmt = stmt.where(AuditFinding.followup_status == followup_status)
+    rows = list(
+        session.exec(
+            stmt.order_by(AuditFinding.report_date.desc(), AuditFinding.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+    return {"total": len(rows), "items": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.get("/diplomacy")
+def api_diplomacy(
+    engagement_kind: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    stmt = select(DiplomaticEngagement).where(DiplomaticEngagement.publication_status == "verified")
+    if engagement_kind and engagement_kind in DIPLOMATIC_ENGAGEMENT_KINDS:
+        stmt = stmt.where(DiplomaticEngagement.engagement_kind == engagement_kind)
+    rows = list(
+        session.exec(
+            stmt.order_by(DiplomaticEngagement.engaged_on.desc(), DiplomaticEngagement.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+    return {
+        "profiles": diplomatic_country_profiles(session),
+        "total": len(rows),
+        "items": [r.model_dump(mode="json") for r in rows],
+    }
+
+
+@router.get("/indicators")
+def api_indicators(
+    region_slug: str | None = Query(default=None),
+    session: Session = Depends(get_session),
+):
+    return regional_indicators_comparison(session, region_slug=region_slug)

@@ -17,6 +17,7 @@ Checks:
 14. `projects_monitoring_and_mou_expiry`: tracks expired MOUs, overdue monitoring schedules, and prolonged info gaps (silence != failure).
 15. `document_and_source_health`: tracks official/multilateral source consecutive failures, broken PublicDocuments, and SHA-256 fingerprint coverage.
 16. `decisions_policies_and_money_integrity`: verifies canonical UIDs & citations on decisions/policies, valid implementation statuses, and linked procurement currency/FX sanity.
+17. `specialized_civic_integrity`: enforces JudicialCase judgment safeguards, DiplomaticEngagement binding-agreement safeguards, and bill/audit provenance.
 """
 from __future__ import annotations
 
@@ -32,12 +33,16 @@ from app.models import (
     POLICY_STATUSES,
     PROJECT_STATUSES,
     AdminRegion,
+    AuditFinding,
     BudgetAllocation,
+    DiplomaticEngagement,
     ElectionResult,
     EnrichmentTask,
     GeneratedReport,
     GovernmentDecision,
     GovernmentProject,
+    JudicialCase,
+    LegislativeBill,
     OfficeSeat,
     Official,
     OfficialRelation,
@@ -587,6 +592,52 @@ def run_all_checks(session: Session) -> dict[str, Any]:
                 f"{len(all_decisions)} decision(s) ({dec_issues} issue(s)), "
                 f"{len(all_policies)} policy/policies ({pol_issues} issue(s)), "
                 f"{award_fx_issues} non-NGN award(s) missing valid FX rate"
+            ),
+        }
+    )
+
+    # 17. Specialized civic verticals integrity
+    _allegation_re = re.compile(
+        r"\b(?:alleged|arraigned|charged|indicted|efcc\s+probe|suspect)\b",
+        re.IGNORECASE,
+    )
+    _judgment_cite_re = re.compile(
+        r"\b(?:judgment|sc/|ca/|fhc/|nicn/|appeal\s+dismissed|upheld|struck\s+out)\b",
+        re.IGNORECASE,
+    )
+    _non_binding_dip_kinds = frozenset({"state_visit", "ministerial_meeting", "summit", "trade_delegation"})
+    all_bills = list(session.exec(select(LegislativeBill)))
+    all_cases = list(session.exec(select(JudicialCase)))
+    all_audits = list(session.exec(select(AuditFinding)))
+    all_diplomacy = list(session.exec(select(DiplomaticEngagement)))
+    bad_cases = sum(
+        1
+        for c in all_cases
+        if c.is_published_judgment
+        and _allegation_re.search(f"{c.title} {c.summary or ''}")
+        and not _judgment_cite_re.search(f"{c.suit_number or ''} {c.title} {c.summary or ''}")
+    )
+    bad_dip = sum(
+        1
+        for d in all_diplomacy
+        if d.is_binding_agreement and d.engagement_kind in _non_binding_dip_kinds
+    )
+    bad_bill_prov = sum(
+        1 for b in all_bills if not (b.canonical_uid or "").strip() or not (b.source_name or "").strip()
+    )
+    bad_audit_prov = sum(
+        1 for a in all_audits if not (a.canonical_uid or "").strip() or not (a.source_name or "").strip()
+    )
+    w3_issues = bad_cases + bad_dip + bad_bill_prov + bad_audit_prov
+    checks.append(
+        {
+            "id": "specialized_civic_integrity",
+            "status": "warn" if w3_issues > 0 else "pass",
+            "detail": (
+                f"{len(all_bills)} bill(s) ({bad_bill_prov} missing prov), "
+                f"{len(all_cases)} case(s) ({bad_cases} allegation flagged judgment), "
+                f"{len(all_audits)} audit(s) ({bad_audit_prov} missing prov), "
+                f"{len(all_diplomacy)} diplomatic ({bad_dip} visit marked binding)"
             ),
         }
     )

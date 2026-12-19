@@ -563,6 +563,200 @@
       </p>
     </section>
 
+    <!-- Optional Institutional Record Portfolios (Wave 3) -->
+    {% if sponsored_bills is defined and sponsored_bills %}
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-label="Sponsored Legislative Bills">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Legislative Record</span>
+          <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Sponsored Bills</h2>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ sponsored_bills|length }} bill{{ '' if sponsored_bills|length == 1 else 's' }}
+        </span>
+      </div>
+      <div class="mt-3 space-y-2.5">
+        {% for row in sponsored_bills %}
+          {% set b = row.bill if (row is mapping and 'bill' in row) else row %}
+          {% set b_stage = (b.stage|default('introduced')) | lower %}
+        <article class="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {% if b.canonical_uid|default('') %}
+              <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600">{{ b.canonical_uid }}</span>
+              {% endif %}
+              {% if b.bill_number|default('') %}
+              <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">{{ b.bill_number }}</span>
+              {% endif %}
+              <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">{{ (b.chamber|default('senate')) | replace('_', ' ') }}</span>
+            </div>
+            <span class="rounded-full border px-2 py-0.5 text-[11px] font-semibold capitalize {{ 'border-emerald-200 bg-emerald-50 text-emerald-800' if b_stage in ['assented', 'passed'] else ('border-rose-200 bg-rose-50 text-rose-800' if b_stage in ['withdrawn', 'lapsed'] else 'border-sky-200 bg-sky-50 text-sky-800') }}">
+              {{ b_stage | replace('_', ' ') }}
+            </span>
+          </div>
+          <h3 class="mt-1.5 text-sm font-bold text-slate-900">{{ b.title }}</h3>
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+            {% if b.last_action_on|default(none) %}
+            <span class="tabular-nums">Last action: {{ b.last_action_on }}</span>
+            {% endif %}
+            {% if b.source_url|default('') %}
+            <a href="{{ b.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ b.source_name|default('Source') }} &nearr;</a>
+            {% elif b.source_name|default('') %}
+            <span>Source: {{ b.source_name }}</span>
+            {% endif %}
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    {% if presided_cases is defined and presided_cases %}
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-label="Presided Judicial Cases">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Judicial Bench Record</span>
+          <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Presided Cases &amp; Judgments</h2>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ presided_cases|length }} case{{ '' if presided_cases|length == 1 else 's' }}
+        </span>
+      </div>
+      <div class="mt-3 space-y-2.5">
+        {% for row in presided_cases %}
+          {% set jc = row.case if (row is mapping and 'case' in row) else row %}
+          {% set jc_pub = jc.is_published_judgment|default(false) %}
+        <article class="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {% if jc.suit_number|default('') %}
+              <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">{{ jc.suit_number }}</span>
+              {% endif %}
+              <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">{{ (jc.case_kind|default('constitutional')) | replace('_', ' ') }}</span>
+            </div>
+            {% if jc_pub %}
+            <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">Published Judgment</span>
+            {% else %}
+            <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Ongoing / Procedural</span>
+            {% endif %}
+          </div>
+          <h3 class="mt-1.5 text-sm font-bold text-slate-900">{{ jc.title }}</h3>
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+            <span class="capitalize">Disposition: {{ (jc.disposition_status|default('hearing')) | replace('_', ' ') }}</span>
+            {% if jc.decided_on|default(none) %}
+            <span class="tabular-nums">Decided: {{ jc.decided_on }}</span>
+            {% endif %}
+            {% if jc.source_url|default('') %}
+            <a href="{{ jc.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ jc.source_name|default('Source') }} &nearr;</a>
+            {% elif jc.source_name|default('') %}
+            <span>Source: {{ jc.source_name }}</span>
+            {% endif %}
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    {% if issued_decisions is defined and issued_decisions %}
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-label="Issued Executive Decisions">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Executive Record</span>
+          <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Issued Directives &amp; Decisions</h2>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ issued_decisions|length }} decision{{ '' if issued_decisions|length == 1 else 's' }}
+        </span>
+      </div>
+      <div class="mt-3 space-y-2.5">
+        {% for row in issued_decisions %}
+          {% set dec = row.decision if (row is mapping and 'decision' in row) else row %}
+          {% set dec_st = (dec.implementation_status|default('announced')) | lower %}
+        <article class="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {% if dec.canonical_uid|default('') %}
+              <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600">{{ dec.canonical_uid }}</span>
+              {% endif %}
+              <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">{{ (dec.decision_kind|default('fec_approval')) | replace('_', ' ') }}</span>
+            </div>
+            <span class="rounded-full border px-2 py-0.5 text-[11px] font-semibold capitalize {{ 'border-emerald-200 bg-emerald-50 text-emerald-800' if dec_st == 'implemented' else ('border-amber-200 bg-amber-50 text-amber-800' if dec_st in ['amended', 'suspended'] else 'border-sky-200 bg-sky-50 text-sky-800') }}">
+              {{ dec_st | replace('_', ' ') }}
+            </span>
+          </div>
+          <h3 class="mt-1.5 text-sm font-bold text-slate-900">
+            {% if dec.slug|default('') %}
+            <a href="/decisions/{{ dec.slug }}" class="hover:text-emerald-700 hover:underline">{{ dec.title }}</a>
+            {% else %}
+            {{ dec.title }}
+            {% endif %}
+          </h3>
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+            {% if dec.decision_date|default(none) %}
+            <span class="tabular-nums">Date: {{ dec.decision_date }}</span>
+            {% endif %}
+            {% if dec.source_url|default('') %}
+            <a href="{{ dec.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ dec.source_name|default('Source') }} &nearr;</a>
+            {% elif dec.source_name|default('') %}
+            <span>Source: {{ dec.source_name }}</span>
+            {% endif %}
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    {% if diplomatic_engagements is defined and diplomatic_engagements %}
+    <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs" aria-label="Diplomatic Engagements">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Foreign Affairs Record</span>
+          <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Diplomatic Engagements &amp; Agreements</h2>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+          {{ diplomatic_engagements|length }} engagement{{ '' if diplomatic_engagements|length == 1 else 's' }}
+        </span>
+      </div>
+      <div class="mt-3 space-y-2.5">
+        {% for row in diplomatic_engagements %}
+          {% set eng = row.engagement if (row is mapping and 'engagement' in row) else row %}
+          {% set eng_bind = eng.is_binding_agreement|default(false) %}
+        <article class="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {% if eng.canonical_uid|default('') %}
+              <span class="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600">{{ eng.canonical_uid }}</span>
+              {% endif %}
+              <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">{{ (eng.engagement_kind|default('bilateral_agreement')) | replace('_', ' ') }}</span>
+            </div>
+            {% if eng_bind %}
+            <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">Binding Agreement</span>
+            {% else %}
+            <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Non-Binding Engagement</span>
+            {% endif %}
+          </div>
+          <h3 class="mt-1.5 text-sm font-bold text-slate-900">{{ eng.title }}</h3>
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+            {% if eng.partner_country_code|default('') %}
+            <span class="font-mono uppercase text-slate-700">{{ eng.partner_country_code }}</span>
+            {% endif %}
+            {% if eng.engaged_on|default(none) %}
+            <span class="tabular-nums">Date: {{ eng.engaged_on }}</span>
+            {% endif %}
+            {% if eng.source_url|default('') %}
+            <a href="{{ eng.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ eng.source_name|default('Source') }} &nearr;</a>
+            {% elif eng.source_name|default('') %}
+            <span>Source: {{ eng.source_name }}</span>
+            {% endif %}
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
     <!-- 3. How They Are Connected -->
     <section class="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-xs">
       {% set active_hops = max_hops|default(network.max_hops|default(1) if network else 1) %}

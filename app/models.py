@@ -174,6 +174,55 @@ POLICY_STATUSES = (
     "withdrawn",
 )
 BUDGET_STAGES = ("proposed", "approved", "revised")
+BILL_CHAMBERS = ("senate", "house_of_reps", "joint", "state_assembly")
+BILL_STAGES = (
+    "introduced",
+    "first_reading",
+    "second_reading",
+    "committee",
+    "public_hearing",
+    "third_reading",
+    "passed",
+    "assented",
+    "withdrawn",
+    "lapsed",
+)
+JUDICIAL_CASE_KINDS = (
+    "constitutional",
+    "electoral",
+    "judicial_review",
+    "public_commercial",
+    "administrative",
+    "regulatory",
+)
+JUDICIAL_DISPOSITIONS = (
+    "filed",
+    "hearing",
+    "judgment_reserved",
+    "judgment_delivered",
+    "on_appeal",
+    "final_disposition",
+    "struck_out",
+)
+AUDIT_OVERSIGHT_BODIES = ("oaugf", "pac", "legislative_investigation", "regulator_enforcement", "other")
+AUDIT_FINDING_KINDS = ("reported_finding", "pac_recommendation", "formal_determination", "government_response")
+AUDIT_FOLLOWUP_STATUSES = (
+    "awaiting_followup",
+    "disputed",
+    "corrective_action_announced",
+    "implemented",
+    "resolved",
+)
+DIPLOMATIC_ENGAGEMENT_KINDS = (
+    "state_visit",
+    "ministerial_meeting",
+    "summit",
+    "bilateral_agreement",
+    "multilateral_agreement",
+    "trade_delegation",
+    "development_assistance",
+)
+INDICATOR_DOMAINS = ("economy", "demographics", "education", "health", "energy", "agriculture", "governance")
 ENRICHMENT_TASK_STATUSES = (
     "pending",
     "in_progress",
@@ -1110,3 +1159,142 @@ class ElectionResult(SQLModel, table=True):
     source_name: str
     source_url: str | None = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class LegislativeBill(SQLModel, table=True):
+    """Canonical record for National and State Assembly bills and their legislative lifecycle."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    canonical_uid: str | None = Field(default=None, index=True, unique=True)
+    slug: str = Field(index=True, unique=True)
+    bill_number: str | None = Field(default=None, index=True)
+    title: str = Field(index=True)
+    chamber: str = Field(default="senate", index=True)
+    sponsor_official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    committee_institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
+    stage: str = Field(default="introduced", index=True)
+    introduced_on: date | None = Field(default=None, index=True)
+    last_action_on: date | None = Field(default=None, index=True)
+    assented_on: date | None = Field(default=None, index=True)
+    sector: str = Field(default="governance", index=True)
+    summary: str | None = None
+    publication_status: str = Field(default="verified", index=True)
+    source_name: str
+    source_url: str | None = None
+    created_at: datetime = Field(default=utcnow, index=True)
+    updated_at: datetime = Field(default=utcnow, index=True)
+
+
+class JudicialCase(SQLModel, table=True):
+    """Public-interest court cases separating published judgments from ongoing/alleged proceedings."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    canonical_uid: str | None = Field(default=None, index=True, unique=True)
+    slug: str = Field(index=True, unique=True)
+    suit_number: str | None = Field(default=None, index=True)
+    title: str = Field(index=True)
+    case_kind: str = Field(default="constitutional", index=True)
+    court_institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    presiding_judge_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
+    parties_summary: str | None = None
+    disposition_status: str = Field(default="hearing", index=True)
+    filed_on: date | None = Field(default=None, index=True)
+    decided_on: date | None = Field(default=None, index=True)
+    is_published_judgment: bool = Field(default=False, index=True)
+    summary: str | None = None
+    publication_status: str = Field(default="verified", index=True)
+    source_name: str
+    source_url: str | None = None
+    created_at: datetime = Field(default=utcnow, index=True)
+    updated_at: datetime = Field(default=utcnow, index=True)
+
+
+class AuditFinding(SQLModel, table=True):
+    """Auditor-General, PAC, and legislative oversight findings linked to institutions and projects."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    canonical_uid: str | None = Field(default=None, index=True, unique=True)
+    slug: str = Field(index=True, unique=True)
+    title: str = Field(index=True)
+    oversight_body: str = Field(default="oaugf", index=True)
+    institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    project_id: int | None = Field(default=None, foreign_key="governmentproject.id", index=True)
+    procurement_award_id: int | None = Field(default=None, foreign_key="procurementaward.id", index=True)
+    document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
+    fiscal_year: int | None = Field(default=None, index=True)
+    amount_ngn: float | None = None
+    finding_kind: str = Field(default="reported_finding", index=True)
+    followup_status: str = Field(default="awaiting_followup", index=True)
+    report_date: date | None = Field(default=None, index=True)
+    summary: str | None = None
+    publication_status: str = Field(default="verified", index=True)
+    source_name: str
+    source_url: str | None = None
+    created_at: datetime = Field(default=utcnow, index=True)
+    updated_at: datetime = Field(default=utcnow, index=True)
+
+
+class RegionalIndicator(SQLModel, table=True):
+    """Macro and development indicators for Nigeria (region_id=None) or specific states/LGAs."""
+
+    __table_args__ = (
+        UniqueConstraint("country_code", "region_id", "indicator_code", "year", name="uq_regional_indicator"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    country_code: str = Field(default="NG", foreign_key="country.code", index=True)
+    indicator_code: str = Field(index=True)
+    indicator_name: str
+    domain: str = Field(default="economy", index=True)
+    year: int = Field(index=True)
+    value: float
+    unit: str = Field(default="")
+    per_capita_applicable: bool = Field(default=False)
+    source_name: str
+    source_url: str | None = None
+    fetched_at: datetime = Field(default=utcnow, index=True)
+
+
+class DiplomaticEngagement(SQLModel, table=True):
+    """Bilateral and multilateral visits, summits, and agreements separating discussions from treaties."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    canonical_uid: str | None = Field(default=None, index=True, unique=True)
+    slug: str = Field(index=True, unique=True)
+    title: str = Field(index=True)
+    engagement_kind: str = Field(default="bilateral_agreement", index=True)
+    partner_institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    partner_country_code: str | None = Field(default=None, index=True)
+    lead_official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    project_id: int | None = Field(default=None, foreign_key="governmentproject.id", index=True)
+    document_id: int | None = Field(default=None, foreign_key="publicdocument.id", index=True)
+    engaged_on: date | None = Field(default=None, index=True)
+    is_binding_agreement: bool = Field(default=False, index=True)
+    summary: str | None = None
+    publication_status: str = Field(default="verified", index=True)
+    source_name: str
+    source_url: str | None = None
+    created_at: datetime = Field(default=utcnow, index=True)
+    updated_at: datetime = Field(default=utcnow, index=True)
+
+
+class TextEmbedding(SQLModel, table=True):
+    """Optional compact BLOB vector store (adapted from tv-insights) for hybrid semantic retrieval."""
+
+    __table_args__ = (
+        UniqueConstraint("text_hash", "model", name="uq_text_embedding"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    text_hash: str = Field(index=True)
+    model: str = Field(index=True)
+    kind: str = Field(index=True)
+    entity_id: int | None = Field(default=None, index=True)
+    dim: int
+    vector_blob: bytes
+    created_at: datetime = Field(default=utcnow, index=True)
