@@ -15,6 +15,7 @@ Checks:
 12. `projects_lifecycle_and_evidence_integrity`: verifies valid project statuses, completion evidence, and unresolved conflicting status events.
 13. `projects_financial_double_count_guard`: guards against double-counted subprojects/superseded/converted projects and unverified MOU expenditure.
 14. `projects_monitoring_and_mou_expiry`: tracks expired MOUs, overdue monitoring schedules, and prolonged info gaps (silence != failure).
+15. `document_and_source_health`: tracks official/multilateral source consecutive failures, broken PublicDocuments, and SHA-256 fingerprint coverage.
 """
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ from app.models import (
     ProjectOrganizationRole,
     ProjectRelation,
     ProjectStatusEvent,
+    PublicDocument,
     Source,
     utcnow,
 )
@@ -523,6 +525,25 @@ def run_all_checks(session: Session) -> dict[str, Any]:
                 f"{overdue_monitoring_count} active project(s) overdue for monitoring, "
                 f"{prolonged_info_gap_count} active project(s) with >{_PROLONGED_INFO_GAP_DAYS}d info gap "
                 "(silence != failure)"
+            ),
+        }
+    )
+
+    # 15. Document and source health
+    all_sources = list(session.exec(select(Source)))
+    failing_sources = sum(1 for s in all_sources if (s.consecutive_failures or 0) >= 3)
+    degraded_sources = sum(1 for s in all_sources if 1 <= (s.consecutive_failures or 0) <= 2)
+    all_docs = list(session.exec(select(PublicDocument)))
+    broken_docs = sum(1 for d in all_docs if d.status == "broken")
+    missing_sha_docs = sum(1 for d in all_docs if not (d.content_sha256 or "").strip())
+    doc_health_warn = failing_sources > 0 or broken_docs > 0 or missing_sha_docs > 0
+    checks.append(
+        {
+            "id": "document_and_source_health",
+            "status": "warn" if doc_health_warn else "pass",
+            "detail": (
+                f"{len(all_docs)} document(s), {broken_docs} broken, {missing_sha_docs} missing SHA-256; "
+                f"{len(all_sources)} source(s) ({degraded_sources} degraded, {failing_sources} failing >=3x)"
             ),
         }
     )

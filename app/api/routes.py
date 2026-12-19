@@ -21,12 +21,17 @@ from app.analytics.velocity import trending_officials
 from app.auth.entitlements import Feature, features_for, require_entitlement, resolve_plan_tier
 from app.net.safe_url import UnsafeUrlError
 from app.database import get_session
+from app.documents.service import source_health_summary
 from app.guardian.checks import run_all_checks
 from app.models import (
+    DOCUMENT_KINDS,
+    DOCUMENT_STATUSES,
     ActivityEvent,
     AdminRegion,
     BudgetAllocation,
     CuratedItem,
+    DocumentEntityLink,
+    DocumentVersion,
     EducationRecord,
     GeneratedReport,
     GkgArticle,
@@ -43,6 +48,8 @@ from app.models import (
     ProjectOrganizationRole,
     ProjectRelation,
     ProjectStatusEvent,
+    PublicDocument,
+    Source,
 )
 from app.people.succession import seat_coverage_summary, seat_timeline, vacant_seats
 from app.people.temporal import current_clause
@@ -885,3 +892,91 @@ def api_project_financials(slug: str, session: Session = Depends(get_session)):
     if proj is None or proj.id is None:
         raise HTTPException(status_code=404, detail="Project not found")
     return {"slug": proj.slug, "canonical_uid": proj.canonical_uid, **project_financial_breakdown(session, proj.id)}
+
+
+@router.get("/sources/health")
+def api_sources_health(session: Session = Depends(get_session)):
+    sources = list(session.exec(select(Source).order_by(Source.trust_tier, Source.name)))
+    return {
+        **source_health_summary(session),
+        "sources": [
+            {
+                "id": s.id,
+                "slug": s.slug,
+                "name": s.name,
+                "source_type": s.source_type,
+                "trust_tier": s.trust_tier,
+                "url": s.url,
+                "active": s.active,
+                "consecutive_failures": s.consecutive_failures,
+                "last_http_status": s.last_http_status,
+                "last_success_at": s.last_success_at.isoformat() if s.last_success_at else None,
+                "last_fetched_at": s.last_fetched_at.isoformat() if s.last_fetched_at else None,
+                "last_error": s.last_error,
+            }
+            for s in sources
+        ],
+    }
+
+
+@router.get("/documents")
+def api_documents_list(
+    doc_kind: str = Query(default=""),
+    status_filter: str = Query(default="", alias="status"),
+    q: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    stmt = select(PublicDocument).where(PublicDocument.publication_status == "verified")
+    if doc_kind and doc_kind in DOCUMENT_KINDS:
+        stmt = stmt.where(PublicDocument.doc_kind == doc_kind)
+    if status_filter and status_filter in DOCUMENT_STATUSES:
+        stmt = stmt.where(PublicDocument.status == status_filter)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where((PublicDocument.title.ilike(like)) | (PublicDocument.summary.ilike(like)))
+    rows = list(
+        session.exec(
+            stmt.order_by(PublicDocument.published_on.desc(), PublicDocument.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+    return {
+        "total": len(rows),
+        "items": [r.model_dump(mode="json") for r in rows],
+    }
+
+
+@router.get("/documents/{slug}")
+def api_document_detail(slug: str, session: Session = Depends(get_session)):
+    doc = session.exec(
+        select(PublicDocument).where(
+            PublicDocument.slug == slug,
+            PublicDocument.publication_status == "verified",
+        )
+    ).first()
+    if doc is None or doc.id is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    versions = list(
+        session.exec(
+            select(DocumentVersion)
+            .where(DocumentVersion.document_id == doc.id)
+            .order_by(DocumentVersion.version_number.desc())
+        )
+    )
+    links = list(
+        session.exec(select(DocumentEntityLink).where(DocumentEntityLink.document_id == doc.id))
+    )
+    source = session.get(Source, doc.source_id) if doc.source_id is not None else None
+    inst = session.get(Institution, doc.institution_id) if doc.institution_id is not None else None
+    region = session.get(AdminRegion, doc.region_id) if doc.region_id is not None else None
+    return {
+        "document": doc.model_dump(mode="json"),
+        "source": source.model_dump(mode="json") if source else None,
+        "institution": inst.model_dump(mode="json") if inst else None,
+        "region": region.model_dump(mode="json") if region else None,
+        "versions": [v.model_dump(mode="json") for v in versions],
+        "entity_links": [lnk.model_dump(mode="json") for lnk in links],
+    }

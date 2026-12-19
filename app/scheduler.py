@@ -119,6 +119,34 @@ def _run_project_monitor_job() -> None:
             bump_generation()
 
 
+def _run_document_recheck_job() -> None:
+    """Ingest official RSS documents and recheck due PublicDocuments for content changes."""
+    from app.documents.service import ingest_official_rss_documents, recheck_due_documents
+
+    with Session(app_db.engine) as session:
+        run = OperationalRun(job_name="document_recheck", status="running")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        try:
+            rss_summary = ingest_official_rss_documents(session)
+            recheck_summary = recheck_due_documents(session, limit=20)
+            summary = {"rss": rss_summary, "recheck": recheck_summary}
+            run.status = "success"
+            run.finished_at = utcnow()
+            run.summary_json = json.dumps(summary, default=str)
+        except Exception as exc:
+            log.exception("Scheduled document recheck job failed")
+            session.rollback()
+            run.status = "failed"
+            run.finished_at = utcnow()
+            run.error = str(exc)[:400]
+        session.add(run)
+        session.commit()
+        if run.status == "success":
+            bump_generation()
+
+
 def get_scheduler() -> BackgroundScheduler | None:
     """Return the active BackgroundScheduler instance if started."""
     return _scheduler
@@ -178,6 +206,17 @@ def start_scheduler() -> BackgroundScheduler:
         minute=30,
         timezone="Africa/Lagos",
         id="project_followup_monitor",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _run_document_recheck_job,
+        "cron",
+        hour=3,
+        minute=30,
+        timezone="Africa/Lagos",
+        id="document_recheck",
         max_instances=1,
         coalesce=True,
         replace_existing=True,

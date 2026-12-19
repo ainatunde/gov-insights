@@ -106,7 +106,32 @@ ENRICHMENT_TASK_KINDS = (
     "source_verification",
     "project_followup",
     "project_backfill",
+    "document_recheck",
+    "decision_followup",
+    "policy_followup",
+    "indicator_sync",
 )
+DOCUMENT_KINDS = (
+    "gazette",
+    "executive_order",
+    "circular",
+    "press_release",
+    "budget",
+    "procurement_notice",
+    "contract_award",
+    "audit_report",
+    "bill",
+    "judgment",
+    "regulatory_notice",
+    "development_plan",
+    "consultation",
+    "project_report",
+    "agreement_mou",
+    "indicator_dataset",
+    "other",
+)
+DOCUMENT_STATUSES = ("active", "amended", "superseded", "archived", "broken")
+SOURCE_TRUST_TIERS = ("primary_official", "multilateral", "civic_open_data", "media")
 ENRICHMENT_TASK_STATUSES = (
     "pending",
     "in_progress",
@@ -451,12 +476,74 @@ class Source(SQLModel, table=True):
     slug: str = Field(index=True, unique=True)
     name: str
     source_type: str = Field(default=SourceType.RSS.value, index=True)
+    trust_tier: str = Field(default="media", index=True)
     url: str
     country_code: str = Field(default="NG", foreign_key="country.code", index=True)
     weight: float = Field(default=1.0)
     active: bool = Field(default=True, index=True)
+    consecutive_failures: int = Field(default=0)
+    last_http_status: int | None = Field(default=None)
+    last_success_at: datetime | None = Field(default=None)
+    check_interval_minutes: int = Field(default=60)
     last_fetched_at: datetime | None = None
     last_error: str | None = None
+
+
+class PublicDocument(SQLModel, table=True):
+    """Unified official/multilateral public document with SHA-256 fingerprinting and recheck schedule."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    canonical_uid: str | None = Field(default=None, index=True, unique=True)
+    slug: str = Field(index=True, unique=True)
+    title: str = Field(index=True)
+    doc_kind: str = Field(default="other", index=True)
+    source_id: int | None = Field(default=None, foreign_key="source.id", index=True)
+    institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    country_code: str = Field(default="NG", foreign_key="country.code", index=True)
+    url: str = Field(index=True, unique=True)
+    mime_type: str = Field(default="text/html")
+    content_sha256: str = Field(default="", index=True)
+    raw_text: str | None = None
+    summary: str | None = None
+    published_on: date | None = Field(default=None, index=True)
+    effective_on: date | None = Field(default=None, index=True)
+    last_checked_at: datetime | None = Field(default=None, index=True)
+    next_check_at: datetime | None = Field(default=None, index=True)
+    check_interval_hours: int = Field(default=168)
+    version_count: int = Field(default=1)
+    publication_status: str = Field(default="verified", index=True)
+    status: str = Field(default="active", index=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    updated_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class DocumentVersion(SQLModel, table=True):
+    """Immutable snapshot metadata recorded whenever a PublicDocument's content SHA-256 changes."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    document_id: int = Field(foreign_key="publicdocument.id", index=True)
+    version_number: int = Field(default=1)
+    content_sha256: str = Field(index=True)
+    byte_size: int = Field(default=0)
+    excerpt: str | None = None
+    diff_summary: str | None = None
+    fetched_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class DocumentEntityLink(SQLModel, table=True):
+    """Many-to-many link connecting a PublicDocument to officials, institutions, projects, or decisions."""
+
+    __table_args__ = (
+        UniqueConstraint("document_id", "entity_kind", "entity_id", "role", name="uq_doc_entity_link"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    document_id: int = Field(foreign_key="publicdocument.id", index=True)
+    entity_kind: str = Field(index=True)
+    entity_id: int = Field(index=True)
+    role: str = Field(default="primary_source")
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class CuratedItem(SQLModel, table=True):

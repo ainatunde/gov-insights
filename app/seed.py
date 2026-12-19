@@ -45,7 +45,13 @@ CORE_INSTITUTIONS: list[dict[str, str]] = [
     {"slug": "inec-nigeria", "name": "Independent National Electoral Commission (INEC)", "kind": "agency", "website": "https://inecnigeria.org"},
     {"slug": "nnpc-limited", "name": "Nigerian National Petroleum Company (NNPC Limited)", "kind": "agency"},
     {"slug": "firs-nigeria", "name": "Federal Inland Revenue Service (FIRS)", "kind": "agency"},
-    {"slug": "ncc-nigeria", "name": "Nigerian Communications Commission (NCC)", "kind": "agency"},
+    {"slug": "ncc-nigeria", "name": "Nigerian Communications Commission (NCC)", "kind": "agency", "website": "https://ncc.gov.ng"},
+    {"slug": "nerc-nigeria", "name": "Nigerian Electricity Regulatory Commission (NERC)", "kind": "agency", "website": "https://nerc.gov.ng"},
+    {"slug": "bpp-nigeria", "name": "Bureau of Public Procurement (BPP)", "kind": "agency", "website": "https://www.bpp.gov.ng"},
+    {"slug": "dmo-nigeria", "name": "Debt Management Office (DMO)", "kind": "agency", "website": "https://www.dmo.gov.ng"},
+    {"slug": "sec-nigeria", "name": "Securities and Exchange Commission (SEC)", "kind": "agency", "website": "https://sec.gov.ng"},
+    {"slug": "oaugf-nigeria", "name": "Office of the Auditor-General for the Federation", "kind": "agency"},
+    {"slug": "world-bank-group", "name": "World Bank", "kind": "dfi", "website": "https://projects.worldbank.org"},
     {"slug": "nigerian-armed-forces", "name": "Nigerian Armed Forces (Defence Headquarters)", "kind": "agency"},
     # Political Parties
     {"slug": "all-progressives-congress", "name": "All Progressives Congress (APC)", "kind": "political_party"},
@@ -85,8 +91,13 @@ CORE_SOURCES: list[dict[str, object]] = [
     {"slug": "arise-news-ng", "name": "Arise News", "source_type": SourceType.RSS.value, "url": "https://www.arise.tv/feed/", "weight": 1.1},
     {"slug": "google-news-beats", "name": "Google News (Nigeria Governance)", "source_type": SourceType.GOOGLE_NEWS.value, "url": "https://news.google.com/rss", "weight": 1.0},
     {"slug": "targeted-news-google", "name": "Google News (Targeted Officials)", "source_type": SourceType.GOOGLE_NEWS.value, "url": "https://news.google.com/rss", "weight": 1.0},
-    {"slug": "gdelt-gkg-ng", "name": "GDELT Global Knowledge Graph (Nigeria)", "source_type": SourceType.GDELT.value, "url": "https://data.gdeltproject.org/gdeltv2/lastupdate.txt", "weight": 1.0},
-    {"slug": "wikidata-ng", "name": "Wikidata / Wikipedia", "source_type": SourceType.WIKIDATA.value, "url": "https://www.wikidata.org/w/api.php", "weight": 0.8},
+    {"slug": "gdelt-gkg-ng", "name": "GDELT Global Knowledge Graph (Nigeria)", "source_type": SourceType.GDELT.value, "url": "https://data.gdeltproject.org/gdeltv2/lastupdate.txt", "weight": 1.0, "trust_tier": "media"},
+    {"slug": "wikidata-ng", "name": "Wikidata / Wikipedia", "source_type": SourceType.WIKIDATA.value, "url": "https://www.wikidata.org/w/api.php", "weight": 0.8, "trust_tier": "civic_open_data"},
+    {"slug": "statehouse-rss", "name": "State House Abuja (Official RSS)", "source_type": SourceType.OFFICIAL.value, "url": "https://statehouse.gov.ng/feed/", "weight": 1.5, "trust_tier": "primary_official"},
+    {"slug": "bpp-rss", "name": "Bureau of Public Procurement (Official RSS)", "source_type": SourceType.OFFICIAL.value, "url": "https://www.bpp.gov.ng/feed/", "weight": 1.45, "trust_tier": "primary_official"},
+    {"slug": "nerc-rss", "name": "Nigerian Electricity Regulatory Commission (Official RSS)", "source_type": SourceType.OFFICIAL.value, "url": "https://nerc.gov.ng/feed/", "weight": 1.45, "trust_tier": "primary_official"},
+    {"slug": "worldbank-projects-ng", "name": "World Bank Projects API v2 (Nigeria)", "source_type": SourceType.OFFICIAL.value, "url": "https://search.worldbank.org/api/v2/projects?format=json&countrycode_exact=NG&rows=25", "weight": 1.6, "trust_tier": "multilateral"},
+    {"slug": "worldbank-indicators-ng", "name": "World Bank Indicators API v2 (Nigeria)", "source_type": SourceType.OFFICIAL.value, "url": "https://api.worldbank.org/v2/country/NGA/indicator/NY.GDP.MKTP.CD?format=json", "weight": 1.6, "trust_tier": "multilateral"},
 ]
 
 CORE_SEATS: list[dict[str, str]] = [
@@ -367,6 +378,7 @@ def seed(session: Session) -> dict[str, int]:
                 slug=str(src["slug"]),
                 name=str(src["name"]),
                 source_type=str(src["source_type"]),
+                trust_tier=str(src.get("trust_tier", "media")),
                 url=str(src["url"]),
                 country_code="NG",
                 weight=float(src["weight"]),

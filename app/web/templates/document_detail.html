@@ -1,0 +1,357 @@
+{% extends "base.html" %}
+{% set active_nav = active_nav|default('documents') %}
+
+{% macro doc_status_badge(status) -%}
+{%- set s = (status or 'active') | lower -%}
+{%- if s == 'active' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-emerald-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>Active
+</span>
+{%- elif s == 'amended' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-sky-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-sky-600"></span>Amended
+</span>
+{%- elif s == 'broken' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-red-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-red-600"></span>Broken
+</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-slate-700">
+  {{ s | replace('_', ' ') | title }}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro fmt_date(val) -%}
+{%- if val is none or val == '' -%}
+—
+{%- elif val.strftime is defined -%}
+{{ val.strftime('%d %b %Y') }}
+{%- else -%}
+{{ val }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro fmt_dt(val) -%}
+{%- if val is none or val == '' -%}
+—
+{%- elif val.strftime is defined -%}
+{{ val.strftime('%d %b %Y %H:%M UTC') }}
+{%- else -%}
+{{ val }}
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}{{ doc.title }}{% endblock %}
+
+{% block content %}
+{% set version_list = versions|default([]) %}
+{% set links_list = entity_links|default([]) %}
+
+<!-- Breadcrumb -->
+<nav class="mb-4 flex flex-wrap items-center gap-2 text-xs text-slate-500" aria-label="Breadcrumb">
+  <a href="/" class="hover:text-emerald-700">Home</a>
+  <span>/</span>
+  <a href="/documents" class="hover:text-emerald-700">Documents</a>
+  <span>/</span>
+  <span class="font-mono font-medium text-slate-800 truncate">{{ doc.canonical_uid or doc.slug }}</span>
+</nav>
+
+<!-- Document Header Card -->
+<section class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs">
+  <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-5">
+    <div class="min-w-0 flex-1">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-emerald-800">
+          {{ (doc.doc_kind or 'other') | replace('_', ' ') | title }}
+        </span>
+        {{ doc_status_badge(doc.status) }}
+        {% if doc.canonical_uid %}
+        <span class="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs font-medium text-slate-700">
+          {{ doc.canonical_uid }}
+        </span>
+        {% endif %}
+        <span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium tabular-nums text-slate-600">
+          v{{ doc.version_count|default(1) }}
+        </span>
+      </div>
+
+      <h1 class="mt-3 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+        {{ doc.title }}
+      </h1>
+
+      {% if institution or region %}
+      <p class="mt-2 text-sm text-slate-600">
+        {% if institution %}
+        Published by <a href="/institutions/{{ institution.slug }}" class="font-semibold text-emerald-700 hover:text-emerald-800 hover:underline">{{ institution.name }}</a>
+        {% endif %}
+        {% if institution and region %}
+        <span class="mx-1.5 text-slate-300">&middot;</span>
+        {% endif %}
+        {% if region %}
+        Jurisdiction: <a href="/regions/{{ region.slug }}" class="font-semibold text-slate-800 hover:text-emerald-700 hover:underline">{{ region.name }}</a>
+        {% endif %}
+      </p>
+      {% endif %}
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+      {% if doc.url %}
+      <a
+        href="{{ doc.url }}"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xs hover:bg-emerald-800 transition-colors"
+      >
+        <span>Original URL</span>
+        <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" d="M4.25 5.5a.75.75 0 00-.75.75v8.5c0 .414.336.75.75.75h8.5a.75.75 0 00.75-.75v-4a.75.75 0 011.5 0v4A2.25 2.25 0 0112.75 17h-8.5A2.25 2.25 0 012 14.75v-8.5A2.25 2.25 0 014.25 4h5a.75.75 0 010 1.5h-5z" clip-rule="evenodd" />
+          <path fill-rule="evenodd" d="M6.194 12.753a.75.75 0 001.06.053L16.5 4.44v2.81a.75.75 0 001.5 0v-4.5a.75.75 0 00-.75-.75h-4.5a.75.75 0 000 1.5h2.553l-9.056 8.194a.75.75 0 00-.053 1.06z" clip-rule="evenodd" />
+        </svg>
+      </a>
+      {% endif %}
+      <a href="/documents" class="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 shadow-xs hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+        &larr; All Documents
+      </a>
+    </div>
+  </div>
+</section>
+
+<!-- Metadata Card -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Document metadata">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+    <h2 class="text-base font-bold tracking-tight text-slate-900">Verification &amp; Source Metadata</h2>
+    {% if doc.url %}
+    <a
+      href="{{ doc.url }}"
+      target="_blank"
+      rel="noopener noreferrer"
+      class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors"
+    >
+      Open Original URL &rarr;
+    </a>
+    {% endif %}
+  </div>
+
+  <dl class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4 text-sm">
+    <div>
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Source</dt>
+      <dd class="mt-1 font-medium text-slate-900">
+        {% if source %}
+          <span>{{ source.name }}</span>
+          {% if source.trust_tier %}
+          <span class="ml-1.5 inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+            {{ source.trust_tier | replace('_', ' ') | title }}
+          </span>
+          {% endif %}
+        {% else %}
+          <span class="text-slate-400">—</span>
+        {% endif %}
+      </dd>
+    </div>
+
+    <div>
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Publisher Institution</dt>
+      <dd class="mt-1 font-medium text-slate-900">
+        {% if institution %}
+          <a href="/institutions/{{ institution.slug }}" class="text-emerald-700 hover:text-emerald-800 hover:underline">{{ institution.name }}</a>
+        {% else %}
+          <span class="text-slate-400">—</span>
+        {% endif %}
+      </dd>
+    </div>
+
+    <div>
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Region</dt>
+      <dd class="mt-1 font-medium text-slate-900">
+        {% if region %}
+          <a href="/regions/{{ region.slug }}" class="text-emerald-700 hover:text-emerald-800 hover:underline">{{ region.name }}</a>
+        {% else %}
+          <span class="text-slate-400">—</span>
+        {% endif %}
+      </dd>
+    </div>
+
+    <div>
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Published</dt>
+      <dd class="mt-1 font-medium tabular-nums text-slate-900">{{ fmt_date(doc.published_on) }}</dd>
+    </div>
+
+    <div>
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Effective</dt>
+      <dd class="mt-1 font-medium tabular-nums text-slate-900">{{ fmt_date(doc.effective_on) }}</dd>
+    </div>
+
+    <div>
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Mime Type</dt>
+      <dd class="mt-1 font-mono text-xs text-slate-700">{{ doc.mime_type or 'text/html' }}</dd>
+    </div>
+
+    <div class="sm:col-span-2 lg:col-span-3">
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">SHA-256 Fingerprint</dt>
+      <dd class="mt-1">
+        {% if doc.content_sha256 %}
+        <code class="inline-block break-all rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs text-slate-800">{{ doc.content_sha256 }}</code>
+        {% else %}
+        <span class="text-slate-400">—</span>
+        {% endif %}
+      </dd>
+    </div>
+
+    <div>
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Last Checked</dt>
+      <dd class="mt-1 text-xs font-medium tabular-nums text-slate-700">{{ fmt_dt(doc.last_checked_at) }}</dd>
+    </div>
+
+    <div>
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Next Check</dt>
+      <dd class="mt-1 text-xs font-medium tabular-nums text-slate-700">{{ fmt_dt(doc.next_check_at) }}</dd>
+    </div>
+
+    <div>
+      <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Recheck Cadence</dt>
+      <dd class="mt-1 text-xs font-medium tabular-nums text-slate-700">Every {{ doc.check_interval_hours|default(168) }} hours</dd>
+    </div>
+  </dl>
+</section>
+
+<!-- Summary & Extracted Text Preview -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Document summary and extracted text">
+  <h2 class="text-base font-bold tracking-tight text-slate-900">Summary &amp; Extracted Text Preview</h2>
+
+  {% if doc.summary %}
+  <div class="mt-3 rounded-lg border border-emerald-100 bg-emerald-50/50 p-4 text-sm leading-relaxed text-slate-800">
+    {{ doc.summary }}
+  </div>
+  {% endif %}
+
+  {% if doc.raw_text %}
+  <div class="mt-4">
+    <div class="flex items-center justify-between text-xs text-slate-500 mb-1.5">
+      <span class="font-semibold uppercase tracking-wider">Extracted Document Content</span>
+      <span class="tabular-nums">{{ doc.raw_text|length }} chars</span>
+    </div>
+    <pre class="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-800">{{ doc.raw_text[:12000] }}{% if doc.raw_text|length > 12000 %}
+
+... [truncated preview; see original source URL for full document]{% endif %}</pre>
+  </div>
+  {% elif not doc.summary %}
+  <p class="mt-3 text-sm text-slate-500">No summary or extracted text preview has been indexed for this document yet.</p>
+  {% endif %}
+</section>
+
+<!-- Two-column lower grid: Version History & Linked Entities -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Immutable Version History & Diffs -->
+  <section class="lg:col-span-7 rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden" aria-label="Version History and Diffs">
+    <div class="border-b border-slate-100 px-5 py-4 flex items-center justify-between gap-3">
+      <div>
+        <h2 class="text-base font-bold tracking-tight text-slate-900">Version History &amp; Diffs</h2>
+        <p class="text-xs text-slate-500">Immutable content snapshots recorded whenever the SHA-256 fingerprint changes.</p>
+      </div>
+      <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+        {{ version_list|length }} snapshot{{ '' if version_list|length == 1 else 's' }}
+      </span>
+    </div>
+
+    {% if version_list %}
+    <div class="overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-xs">
+        <thead class="bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          <tr>
+            <th scope="col" class="px-5 py-2.5 whitespace-nowrap">Version</th>
+            <th scope="col" class="px-4 py-2.5 whitespace-nowrap">Fetched</th>
+            <th scope="col" class="px-4 py-2.5 whitespace-nowrap">Size</th>
+            <th scope="col" class="px-4 py-2.5 whitespace-nowrap">SHA-256</th>
+            <th scope="col" class="px-5 py-2.5">Diff Summary</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100 bg-white">
+          {% for ver in version_list %}
+          <tr class="hover:bg-slate-50/70 transition-colors align-top">
+            <td class="px-5 py-3 whitespace-nowrap">
+              <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold tabular-nums text-emerald-800">
+                v{{ ver.version_number }}
+              </span>
+            </td>
+            <td class="px-4 py-3 whitespace-nowrap tabular-nums text-slate-600">
+              {{ fmt_dt(ver.fetched_at) }}
+            </td>
+            <td class="px-4 py-3 whitespace-nowrap tabular-nums text-slate-700">
+              {{ "{:,}".format(ver.byte_size|default(0)|int) }} B
+            </td>
+            <td class="px-4 py-3 whitespace-nowrap font-mono text-slate-700">
+              {% if ver.content_sha256 %}
+              <span title="{{ ver.content_sha256 }}">{{ ver.content_sha256[:12] }}</span>
+              {% else %}
+              <span class="text-slate-400">—</span>
+              {% endif %}
+            </td>
+            <td class="px-5 py-3 text-slate-700">
+              {{ ver.diff_summary or 'Initial indexed snapshot' }}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="px-5 py-8 text-center text-xs text-slate-500">
+      No immutable version snapshots recorded yet.
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- Linked Entities -->
+  <section class="lg:col-span-5 rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden" aria-label="Linked Entities">
+    <div class="border-b border-slate-100 px-5 py-4 flex items-center justify-between gap-3">
+      <div>
+        <h2 class="text-base font-bold tracking-tight text-slate-900">Linked Entities</h2>
+        <p class="text-xs text-slate-500">Officials, institutions, projects, decisions, and regions cited by this record.</p>
+      </div>
+      <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+        {{ links_list|length }}
+      </span>
+    </div>
+
+    {% if links_list %}
+    <ul class="divide-y divide-slate-100">
+      {% for link in links_list %}
+      {% set l_kind = link.kind if link.kind is defined else link.get('kind', 'entity') %}
+      {% set l_label = link.label if link.label is defined else link.get('label', 'Linked Record') %}
+      {% set l_url = link.url if link.url is defined else link.get('url', none) %}
+      {% set l_role = link.role if link.role is defined else link.get('role', 'reference') %}
+      <li class="px-5 py-3.5 flex items-start justify-between gap-3 hover:bg-slate-50/70 transition-colors">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-1.5 mb-1">
+            <span class="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+              {{ l_kind | replace('_', ' ') }}
+            </span>
+            <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+              {{ l_role | replace('_', ' ') | title }}
+            </span>
+          </div>
+          {% if l_url %}
+          <a href="{{ l_url }}" class="text-sm font-semibold text-slate-900 hover:text-emerald-700 hover:underline break-words">
+            {{ l_label }}
+          </a>
+          {% else %}
+          <span class="text-sm font-semibold text-slate-800 break-words">{{ l_label }}</span>
+          {% endif %}
+        </div>
+        {% if l_url %}
+        <a href="{{ l_url }}" class="shrink-0 text-xs font-semibold text-emerald-700 hover:text-emerald-800" aria-label="View {{ l_label }}">
+          View &rarr;
+        </a>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="px-5 py-8 text-center text-xs text-slate-500">
+      No entity links recorded for this document yet.
+    </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

@@ -42,9 +42,16 @@ from app.curation.public_finance import (
 )
 from app.curation.wikidata_officials import sync_wikidata_batch
 from app.database import get_session
+from app.documents.service import (
+    ingest_official_rss_documents,
+    recheck_due_documents,
+    source_health_summary,
+)
 from app.guardian.checks import reconcile_project_guardian_issues, run_all_checks
 from app.media.store import file_for
 from app.models import (
+    DOCUMENT_KINDS,
+    DOCUMENT_STATUSES,
     ORG_TYPES,
     ActivityEvent,
     AdminRegion,
@@ -52,6 +59,8 @@ from app.models import (
     Correction,
     CuratedItem,
     CuratedItemOfficial,
+    DocumentEntityLink,
+    DocumentVersion,
     EducationRecord,
     GeneratedReport,
     GkgArticle,
@@ -73,6 +82,7 @@ from app.models import (
     ProInquiry,
     PROJECT_COMMITMENT_KINDS,
     PROJECT_STATUSES,
+    PublicDocument,
     Source,
     SubscriberKey,
     utcnow,
@@ -1384,6 +1394,142 @@ def admin_run_project_monitor(
     except Exception as exc:  # noqa: BLE001
         msg = f"Project monitor failed: {exc}"
     return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/jobs/run-documents")
+def admin_run_documents(
+    limit: int = Form(default=15),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        rss = ingest_official_rss_documents(session, limit_per_source=max(1, min(limit, 50)))
+        recheck = recheck_due_documents(session, limit=max(1, min(limit, 50)))
+        bump_generation()
+        msg = (
+            f"Documents: rss created {rss.get('created', 0)}, updated {rss.get('version_changed', 0)}; "
+            f"rechecked {recheck.get('checked', 0)}, broken {recheck.get('broken', 0)}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Documents job failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+def _resolve_doc_entity_links(session: Session, doc_id: int) -> list[dict[str, str | None]]:
+    links = list(session.exec(select(DocumentEntityLink).where(DocumentEntityLink.document_id == doc_id)))
+    resolved: list[dict[str, str | None]] = []
+    for lnk in links:
+        label = f"{lnk.entity_kind} #{lnk.entity_id}"
+        url: str | None = None
+        if lnk.entity_kind == "institution":
+            inst = session.get(Institution, lnk.entity_id)
+            if inst:
+                label = inst.name
+                url = f"/institutions/{inst.slug}"
+        elif lnk.entity_kind == "official":
+            off = session.get(Official, lnk.entity_id)
+            if off and off.active and off.publication_status == "verified":
+                label = off.name
+                url = f"/officials/{off.slug}"
+            else:
+                continue
+        elif lnk.entity_kind == "project":
+            proj = session.get(GovernmentProject, lnk.entity_id)
+            if proj and proj.publication_status == "verified":
+                label = proj.title
+                url = f"/projects/{proj.slug}"
+            else:
+                continue
+        elif lnk.entity_kind == "region":
+            reg = session.get(AdminRegion, lnk.entity_id)
+            if reg:
+                label = reg.name
+                url = f"/regions/{reg.slug}"
+        resolved.append({"kind": lnk.entity_kind, "label": label, "url": url, "role": lnk.role})
+    return resolved
+
+
+@router.get("/documents", response_class=HTMLResponse)
+def web_documents(
+    request: Request,
+    doc_kind: str = Query(default=""),
+    status_filter: str = Query(default="", alias="status"),
+    q: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    stmt = select(PublicDocument).where(PublicDocument.publication_status == "verified")
+    selected_kind = doc_kind.strip() if doc_kind.strip() in DOCUMENT_KINDS else ""
+    selected_status = status_filter.strip() if status_filter.strip() in DOCUMENT_STATUSES else ""
+    if selected_kind:
+        stmt = stmt.where(PublicDocument.doc_kind == selected_kind)
+    if selected_status:
+        stmt = stmt.where(PublicDocument.status == selected_status)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where((PublicDocument.title.ilike(like)) | (PublicDocument.summary.ilike(like)))
+    documents = list(
+        session.exec(
+            stmt.order_by(PublicDocument.published_on.desc(), PublicDocument.id.desc()).limit(100)
+        )
+    )
+    sources = list(session.exec(select(Source).order_by(Source.trust_tier, Source.name)))
+    return templates.TemplateResponse(
+        request,
+        "documents.html",
+        {
+            "title": "Public Documents & Source Health",
+            "active_nav": "documents",
+            "documents": documents,
+            "health": source_health_summary(session),
+            "doc_kinds": DOCUMENT_KINDS,
+            "doc_statuses": DOCUMENT_STATUSES,
+            "selected_kind": selected_kind,
+            "selected_status": selected_status,
+            "q": q.strip(),
+            "sources": sources,
+        },
+    )
+
+
+@router.get("/documents/{slug}", response_class=HTMLResponse)
+def web_document_detail(request: Request, slug: str, session: Session = Depends(get_session)):
+    doc = session.exec(
+        select(PublicDocument).where(
+            PublicDocument.slug == slug,
+            PublicDocument.publication_status == "verified",
+        )
+    ).first()
+    if doc is None or doc.id is None:
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {"title": "Document Not Found", "status_code": 404, "message": "Public document not found."},
+            status_code=404,
+        )
+    source = session.get(Source, doc.source_id) if doc.source_id is not None else None
+    institution = session.get(Institution, doc.institution_id) if doc.institution_id is not None else None
+    region = session.get(AdminRegion, doc.region_id) if doc.region_id is not None else None
+    versions = list(
+        session.exec(
+            select(DocumentVersion)
+            .where(DocumentVersion.document_id == doc.id)
+            .order_by(DocumentVersion.version_number.desc())
+        )
+    )
+    return templates.TemplateResponse(
+        request,
+        "document_detail.html",
+        {
+            "title": doc.title,
+            "active_nav": "documents",
+            "doc": doc,
+            "source": source,
+            "institution": institution,
+            "region": region,
+            "versions": versions,
+            "entity_links": _resolve_doc_entity_links(session, doc.id),
+        },
+    )
 
 
 @router.post("/admin/jobs/reconcile-projects")

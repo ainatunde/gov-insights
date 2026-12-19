@@ -1,0 +1,385 @@
+{% extends "base.html" %}
+{% set active_nav = active_nav|default('documents') %}
+
+{% macro doc_status_badge(status) -%}
+{%- set s = (status or 'active') | lower -%}
+{%- if s == 'active' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>Active
+</span>
+{%- elif s == 'amended' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-sky-600"></span>Amended
+</span>
+{%- elif s == 'broken' -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-red-800">
+  <span class="h-1.5 w-1.5 rounded-full bg-red-600"></span>Broken
+</span>
+{%- elif s in ['superseded', 'archived'] -%}
+<span class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+  {{ s | replace('_', ' ') | title }}
+</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+  {{ s | replace('_', ' ') | title }}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro trust_tier_badge(tier) -%}
+{%- set t = (tier or 'media') | lower -%}
+{%- if t == 'primary_official' -%}
+<span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+  Primary Official
+</span>
+{%- elif t == 'multilateral' -%}
+<span class="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+  Multilateral
+</span>
+{%- elif t == 'civic_open_data' -%}
+<span class="inline-flex items-center rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-800">
+  Civic Open Data
+</span>
+{%- else -%}
+<span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+  {{ t | replace('_', ' ') | title }}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}Public Documents &amp; Source Registry{% endblock %}
+
+{% block content %}
+{% set doc_list = documents|default([]) %}
+{% set source_list = sources|default([]) %}
+{% set h = health|default({}) %}
+{% set kinds_list = doc_kinds|default([]) %}
+{% set statuses_list = doc_statuses|default([]) %}
+{% set sel_kind = selected_kind|default('') or '' %}
+{% set sel_status = selected_status|default('') or '' %}
+{% set sel_q = q|default('') or '' %}
+
+{% set ns = namespace(active_official=0, failing_sources=0, broken_docs=0) %}
+{% for src in source_list %}
+  {% if src.active and src.trust_tier == 'primary_official' %}
+    {% set ns.active_official = ns.active_official + 1 %}
+  {% endif %}
+  {% if (src.consecutive_failures|default(0)|int) > 0 %}
+    {% set ns.failing_sources = ns.failing_sources + 1 %}
+  {% endif %}
+{% endfor %}
+{% for d in doc_list %}
+  {% if (d.status or '')|lower == 'broken' %}
+    {% set ns.broken_docs = ns.broken_docs + 1 %}
+  {% endif %}
+{% endfor %}
+
+{% set total_docs = h.get('total_documents', h.get('documents_total', h.get('total_docs', doc_list|length))) if h is mapping else doc_list|length %}
+{% set active_official_sources = h.get('active_official_sources', h.get('official_sources_active', h.get('active_sources', ns.active_official))) if h is mapping else ns.active_official %}
+{% set failing_sources = h.get('failing_sources', h.get('failing_sources_count', h.get('unhealthy_sources', ns.failing_sources))) if h is mapping else ns.failing_sources %}
+{% set broken_links = h.get('broken_links', h.get('broken_documents', h.get('broken_count', ns.broken_docs))) if h is mapping else ns.broken_docs %}
+
+<!-- Page Hero Header -->
+<div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+  <div class="max-w-3xl">
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+      Verified Primary Sources &amp; Fingerprints
+    </span>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+      Public Documents &amp; Source Registry
+    </h1>
+    <p class="mt-1.5 text-sm text-slate-600 leading-relaxed">
+      SHA-256 fingerprinted Nigerian gazettes, budgets, procurement awards, executive orders, bills, and multilateral agreements with immutable change diffs and live source health checks.
+    </p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2 self-start shrink-0">
+    <a href="/decisions" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+      Executive Decisions &rarr;
+    </a>
+    <span class="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {{ doc_list|length }} shown
+    </span>
+  </div>
+</div>
+
+<!-- 4 KPI Cards -->
+<section class="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Document and source health KPIs">
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Total Documents</span>
+      <span class="h-2 w-2 rounded-full bg-emerald-600"></span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-slate-900">{{ total_docs }}</p>
+    <p class="mt-1 text-xs text-slate-500">Indexed &amp; SHA-256 fingerprinted records</p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Active Official Sources</span>
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">Verified</span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-emerald-700">{{ active_official_sources }}</p>
+    <p class="mt-1 text-xs text-slate-500">Primary government &amp; institutional feeds</p>
+  </div>
+
+  <div class="rounded-xl border {{ 'border-amber-300 bg-amber-50/40' if (failing_sources|int) > 0 else 'border-slate-200 bg-white' }} p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Failing Sources</span>
+      {% if (failing_sources|int) > 0 %}
+      <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">Attention</span>
+      {% else %}
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">Healthy</span>
+      {% endif %}
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums {{ 'text-amber-800' if (failing_sources|int) > 0 else 'text-slate-900' }}">{{ failing_sources }}</p>
+    <p class="mt-1 text-xs {{ 'text-amber-800' if (failing_sources|int) > 0 else 'text-slate-500' }}">Sources with consecutive fetch failures</p>
+  </div>
+
+  <div class="rounded-xl border {{ 'border-red-200 bg-red-50/40' if (broken_links|int) > 0 else 'border-slate-200 bg-white' }} p-5 shadow-xs">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Broken Links</span>
+      {% if (broken_links|int) > 0 %}
+      <span class="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-800">Alert</span>
+      {% else %}
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">0 Broken</span>
+      {% endif %}
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums {{ 'text-red-700' if (broken_links|int) > 0 else 'text-slate-900' }}">{{ broken_links }}</p>
+    <p class="mt-1 text-xs {{ 'text-red-700' if (broken_links|int) > 0 else 'text-slate-500' }}">Documents flagged unreachable on recheck</p>
+  </div>
+</section>
+
+<!-- Filter Bar -->
+<section class="mt-5 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs" aria-label="Filter public documents">
+  <form action="/documents" method="get" class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+    <div class="sm:col-span-5">
+      <label for="doc-filter-q" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Search Documents</label>
+      <input
+        id="doc-filter-q"
+        name="q"
+        type="search"
+        value="{{ sel_q }}"
+        placeholder="Search title, canonical UID, or summary..."
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      />
+    </div>
+
+    <div class="sm:col-span-3">
+      <label for="doc-filter-kind" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Document Kind</label>
+      <select
+        id="doc-filter-kind"
+        name="doc_kind"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Kinds</option>
+        {% for kind in kinds_list %}
+        <option value="{{ kind }}" {{ 'selected' if sel_kind == kind else '' }}>{{ kind | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="sm:col-span-2">
+      <label for="doc-filter-status" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Status</label>
+      <select
+        id="doc-filter-status"
+        name="status"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Statuses</option>
+        {% for st in statuses_list %}
+        <option value="{{ st }}" {{ 'selected' if sel_status == st else '' }}>{{ st | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="sm:col-span-2 flex items-center gap-2">
+      <button type="submit" class="flex-1 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Filter
+      </button>
+      <a href="/documents" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 transition-colors">
+        Clear
+      </a>
+    </div>
+  </form>
+</section>
+
+<!-- Document Registry Table -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden" aria-label="Public documents table">
+  <div class="border-b border-slate-100 px-5 py-4 flex items-center justify-between gap-4">
+    <div>
+      <h2 class="text-base font-bold tracking-tight text-slate-900">Document Archive</h2>
+      <p class="text-xs text-slate-500">Click any record to inspect extracted text, SHA-256 version history, and linked civic entities.</p>
+    </div>
+    <span class="text-xs font-medium tabular-nums text-slate-500">{{ doc_list|length }} record{{ '' if doc_list|length == 1 else 's' }}</span>
+  </div>
+
+  {% if doc_list %}
+  <div class="overflow-x-auto">
+    <table class="min-w-full divide-y divide-slate-200 text-sm">
+      <thead class="bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+        <tr>
+          <th scope="col" class="px-5 py-3">Document</th>
+          <th scope="col" class="px-4 py-3 whitespace-nowrap">Kind</th>
+          <th scope="col" class="px-4 py-3 whitespace-nowrap">Published</th>
+          <th scope="col" class="px-4 py-3 whitespace-nowrap">Versions</th>
+          <th scope="col" class="px-4 py-3 whitespace-nowrap">Status</th>
+          <th scope="col" class="px-4 py-3 whitespace-nowrap">SHA-256</th>
+          <th scope="col" class="px-5 py-3 text-right whitespace-nowrap">Source</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100 bg-white">
+        {% for doc in doc_list %}
+        <tr class="hover:bg-slate-50/70 transition-colors">
+          <td class="px-5 py-3.5 max-w-md">
+            {% if doc.canonical_uid %}
+            <span class="inline-block font-mono text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 mb-1">
+              {{ doc.canonical_uid }}
+            </span>
+            {% endif %}
+            <div>
+              <a href="/documents/{{ doc.slug }}" class="font-semibold text-slate-900 hover:text-emerald-700 transition-colors">
+                {{ doc.title }}
+              </a>
+            </div>
+            {% if doc.summary %}
+            <p class="mt-0.5 text-xs text-slate-500 line-clamp-1">{{ doc.summary }}</p>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3.5 whitespace-nowrap">
+            <span class="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700">
+              {{ (doc.doc_kind or 'other') | replace('_', ' ') | title }}
+            </span>
+          </td>
+          <td class="px-4 py-3.5 whitespace-nowrap text-xs tabular-nums text-slate-600">
+            {% if doc.published_on %}
+              {{ doc.published_on.strftime('%d %b %Y') if doc.published_on.strftime is defined else doc.published_on }}
+            {% else %}
+              <span class="text-slate-400">—</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3.5 whitespace-nowrap text-xs font-semibold tabular-nums text-slate-700">
+            v{{ doc.version_count|default(1) }}
+          </td>
+          <td class="px-4 py-3.5 whitespace-nowrap">
+            {{ doc_status_badge(doc.status) }}
+          </td>
+          <td class="px-4 py-3.5 whitespace-nowrap font-mono text-xs text-slate-600">
+            {% if doc.content_sha256 %}
+              <span title="{{ doc.content_sha256 }}">{{ doc.content_sha256[:12] }}</span>
+            {% else %}
+              <span class="text-slate-400">—</span>
+            {% endif %}
+          </td>
+          <td class="px-5 py-3.5 whitespace-nowrap text-right">
+            {% if doc.url %}
+            <a
+              href="{{ doc.url }}"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-800 transition-colors"
+            >
+              <span>Original</span>
+              <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" d="M4.25 5.5a.75.75 0 00-.75.75v8.5c0 .414.336.75.75.75h8.5a.75.75 0 00.75-.75v-4a.75.75 0 011.5 0v4A2.25 2.25 0 0112.75 17h-8.5A2.25 2.25 0 012 14.75v-8.5A2.25 2.25 0 014.25 4h5a.75.75 0 010 1.5h-5z" clip-rule="evenodd" />
+                <path fill-rule="evenodd" d="M6.194 12.753a.75.75 0 001.06.053L16.5 4.44v2.81a.75.75 0 001.5 0v-4.5a.75.75 0 00-.75-.75h-4.5a.75.75 0 000 1.5h2.553l-9.056 8.194a.75.75 0 00-.053 1.06z" clip-rule="evenodd" />
+              </svg>
+            </a>
+            {% else %}
+            <span class="text-xs text-slate-400">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="px-6 py-12 text-center">
+    <p class="text-sm font-semibold text-slate-800">No public documents match the current filters.</p>
+    <p class="mt-1 text-xs text-slate-500">Try clearing your search query or switching document kind and status filters.</p>
+    <a href="/documents" class="mt-4 inline-flex items-center rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:border-emerald-300 hover:bg-emerald-50 transition-colors">
+      Reset Filters
+    </a>
+  </div>
+  {% endif %}
+</section>
+
+<!-- Compact Source Health Registry Card -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden" aria-label="Source Health Registry">
+  <div class="border-b border-slate-100 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+    <div>
+      <h2 class="text-base font-bold tracking-tight text-slate-900">Source Health Registry</h2>
+      <p class="text-xs text-slate-500">Automated uptime, HTTP status, and trust-tier diagnostics for monitored Nigerian and multilateral feeds.</p>
+    </div>
+    <span class="text-xs font-medium tabular-nums text-slate-500">{{ source_list|length }} source{{ '' if source_list|length == 1 else 's' }}</span>
+  </div>
+
+  {% if source_list %}
+  <div class="overflow-x-auto">
+    <table class="min-w-full divide-y divide-slate-200 text-xs">
+      <thead class="bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+        <tr>
+          <th scope="col" class="px-5 py-2.5">Source</th>
+          <th scope="col" class="px-4 py-2.5 whitespace-nowrap">Trust Tier</th>
+          <th scope="col" class="px-4 py-2.5 whitespace-nowrap">Failures</th>
+          <th scope="col" class="px-4 py-2.5 whitespace-nowrap">Last HTTP</th>
+          <th scope="col" class="px-5 py-2.5 whitespace-nowrap text-right">Last Success</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100 bg-white">
+        {% for src in source_list %}
+        {% set fails = src.consecutive_failures|default(0)|int %}
+        <tr class="hover:bg-slate-50/70 transition-colors">
+          <td class="px-5 py-2.5">
+            <div class="flex items-center gap-2">
+              <span class="h-2 w-2 shrink-0 rounded-full {{ 'bg-red-500' if fails > 0 else ('bg-emerald-600' if src.active else 'bg-slate-300') }}"></span>
+              {% if src.url %}
+              <a href="{{ src.url }}" target="_blank" rel="noopener noreferrer" class="font-semibold text-slate-900 hover:text-emerald-700">
+                {{ src.name }}
+              </a>
+              {% else %}
+              <span class="font-semibold text-slate-900">{{ src.name }}</span>
+              {% endif %}
+            </div>
+          </td>
+          <td class="px-4 py-2.5 whitespace-nowrap">
+            {{ trust_tier_badge(src.trust_tier) }}
+          </td>
+          <td class="px-4 py-2.5 whitespace-nowrap tabular-nums">
+            {% if fails > 0 %}
+            <span class="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-2 py-0.5 font-semibold text-red-700">
+              {{ fails }}
+            </span>
+            {% else %}
+            <span class="font-medium text-emerald-700">0</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-2.5 whitespace-nowrap font-mono tabular-nums">
+            {% if src.last_http_status %}
+              {% set code = src.last_http_status|int %}
+              <span class="inline-flex items-center rounded px-1.5 py-0.5 font-semibold {{ 'bg-emerald-50 text-emerald-800' if code >= 200 and code < 300 else ('bg-amber-50 text-amber-800' if code >= 300 and code < 400 else 'bg-red-50 text-red-700') }}">
+                {{ code }}
+              </span>
+            {% else %}
+              <span class="text-slate-400">—</span>
+            {% endif %}
+          </td>
+          <td class="px-5 py-2.5 whitespace-nowrap text-right tabular-nums text-slate-600">
+            {% if src.last_success_at %}
+              {{ src.last_success_at.strftime('%d %b %Y %H:%M') if src.last_success_at.strftime is defined else src.last_success_at }}
+            {% else %}
+              <span class="text-slate-400">Never</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="px-6 py-8 text-center text-xs text-slate-500">
+    No monitored sources registered yet.
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
