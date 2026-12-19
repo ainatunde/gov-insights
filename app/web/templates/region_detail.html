@@ -1,0 +1,491 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar, temporal_badge %}
+
+{% macro fmt_ngn(val) -%}
+{%- if val is none -%}
+—
+{%- else -%}
+{%- set v = val | float -%}
+{%- if v >= 1000000000000 or v <= -1000000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000000) }}T
+{%- elif v >= 1000000000 or v <= -1000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000) }}B
+{%- elif v >= 1000000 or v <= -1000000 -%}
+₦{{ "%.1f"|format(v / 1000000) }}M
+{%- else -%}
+₦{{ "{:,.0f}".format(v) }}
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+
+{% set p = profile|default({}) %}
+{% set reg = p.get('region', p) if p is mapping else p %}
+{% set zone = p.get('zone') if p is mapping else none %}
+{% set parent_state = p.get('parent_state') if p is mapping else none %}
+{% set cov = (p.get('seat_coverage') or p.get('coverage') or {}) if p is mapping else {} %}
+{% set leadership = (p.get('leaders') or p.get('current_leadership') or p.get('leadership') or p.get('current_officials') or []) if p is mapping else [] %}
+{% set fin = (p.get('finance') or p.get('public_finance') or p.get('finance_summary') or {}) if p is mapping else {} %}
+{% set fin_totals = (fin.get('totals') or fin) if fin is mapping else {} %}
+{% set elec = (p.get('elections') or {}) if p is mapping else {} %}
+{% set contests = elec.get('contests', []) if elec is mapping else (elec if elec is iterable else []) %}
+{% set party_shifts = elec.get('party_shifts', []) if elec is mapping else [] %}
+{% set child_lgas = (p.get('child_lgas') or []) if p is mapping else [] %}
+{% set recent_moves = (p.get('recent_moves') or p.get('moves') or []) if p is mapping else [] %}
+{% set civic_activities = (p.get('recent_activities') or p.get('civic_activities') or p.get('activities') or []) if p is mapping else [] %}
+{% set citations = (p.get('citations') or p.get('sources') or fin.get('citations') or elec.get('citations') or []) if p is mapping else [] %}
+{% set finance_state_slug = parent_state.slug if (parent_state and parent_state.slug) else reg.slug %}
+
+{% block title %}{{ reg.name|default('Region Intelligence') }}{% endblock %}
+
+{% block content %}
+<!-- Breadcrumb -->
+<nav class="mb-4 flex flex-wrap items-center gap-2 text-xs text-slate-500" aria-label="Breadcrumb">
+  <a href="/local-governments" class="hover:text-emerald-700 font-medium">774 LGAs</a>
+  {% if zone %}
+  <span>/</span>
+  <a href="/local-governments?zone={{ zone.slug }}" class="hover:text-emerald-700">{{ zone.name }}</a>
+  {% endif %}
+  {% if parent_state %}
+  <span>/</span>
+  <a href="/regions/{{ parent_state.slug }}" class="hover:text-emerald-700">{{ parent_state.name }}</a>
+  {% endif %}
+  <span>/</span>
+  <span class="font-semibold text-slate-800 truncate">{{ reg.name }}</span>
+</nav>
+
+<!-- Region Header -->
+<section class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs">
+  <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-5">
+    <div>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold uppercase text-emerald-800">
+          {{ (reg.kind|default('region')) | replace('_', ' ') }}
+        </span>
+        {% if reg.code %}
+        <span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-mono text-slate-700">
+          Code: {{ reg.code }}
+        </span>
+        {% endif %}
+        {% if reg.capital %}
+        <span class="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs text-slate-600">
+          State Capital: <strong class="ml-1 text-slate-900">{{ reg.capital }}</strong>
+        </span>
+        {% endif %}
+      </div>
+
+      <h1 class="mt-3 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">{{ reg.name }}</h1>
+      <p class="mt-1.5 text-sm text-slate-600">
+        Verified leadership, canonical seat coverage, scoped public finance, electoral history, and civic developments.
+      </p>
+    </div>
+
+    <!-- Seat Coverage Badges -->
+    {% set occ_ver = cov.get('occupied_verified', 0) %}
+    {% set occ_act = cov.get('occupied_acting', 0) %}
+    {% set conf_vac = cov.get('confirmed_vacant', 0) %}
+    {% set unk_cnt = cov.get('incumbent_unknown', 0) + cov.get('awaiting_verification', 0) %}
+    <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2.5 shrink-0">
+      <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5">
+        <p class="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">Occupied Verified</p>
+        <p class="mt-0.5 text-lg font-bold tabular-nums text-emerald-900">{{ occ_ver }}</p>
+      </div>
+      <div class="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
+        <p class="text-[11px] font-semibold uppercase tracking-wider text-amber-800">Acting</p>
+        <p class="mt-0.5 text-lg font-bold tabular-nums text-amber-900">{{ occ_act }}</p>
+      </div>
+      <div class="rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5">
+        <p class="text-[11px] font-semibold uppercase tracking-wider text-red-800">Confirmed Vacant</p>
+        <p class="mt-0.5 text-lg font-bold tabular-nums text-red-900">{{ conf_vac }}</p>
+      </div>
+      <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+        <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-600">Unknown / Unverified</p>
+        <p class="mt-0.5 text-lg font-bold tabular-nums text-slate-800">{{ unk_cnt }}</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Main Two-Column Overview: Leadership & Scoped Finance -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Verified Current Leadership & Officeholders -->
+  <section class="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Verified Current Leadership">
+    <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+      <div>
+        <h2 class="text-lg font-bold tracking-tight text-slate-900">Verified Current Leadership &amp; Officeholders</h2>
+        <p class="text-xs text-slate-500">Corroborated executive, legislative, and council incumbents tied to {{ reg.name }}.</p>
+      </div>
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+        {{ leadership|length }} active
+      </span>
+    </div>
+
+    {% if leadership %}
+    <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {% for item in leadership %}
+        {% set person = item.official if (item is mapping and item.official is defined) else item %}
+        {% set pos = item.position if (item is mapping and item.position is defined) else none %}
+        {% set inst = item.institution if (item is mapping and item.institution is defined) else none %}
+        {% set p_slug = person.slug if person.slug is defined else person.get('official_slug', person.get('slug', '')) %}
+        {% set p_name = person.name if person.name is defined else person.get('official_name', person.get('name', 'Official')) %}
+        {% set p_title = pos.title if (pos and pos.title is defined) else (item.get('title', item.get('position_title', '')) if item is mapping else '') %}
+        {% set inst_name = inst.name if (inst and inst.name is defined) else (item.get('institution_name', '') if item is mapping else '') %}
+        {% set is_act = pos.is_acting if (pos and pos.is_acting is defined) else (item.get('is_acting', false) if item is mapping else false) %}
+        {% set started = pos.started_on if (pos and pos.started_on is defined) else (item.get('started_on', none) if item is mapping else none) %}
+        <a href="/officials/{{ p_slug }}" class="flex items-start gap-3 rounded-xl border {{ 'border-amber-200 bg-amber-50/40' if is_act else 'border-slate-200 bg-slate-50/60' }} p-3.5 hover:border-emerald-300 hover:bg-white transition-colors">
+          {{ avatar(person, 'sm') }}
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5">
+              <p class="truncate text-sm font-bold text-slate-900">{{ p_name }}</p>
+              {% if is_act %}
+              <span class="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">Acting</span>
+              {% endif %}
+            </div>
+            {% if p_title %}
+            <p class="text-xs font-medium text-emerald-800">{{ p_title }}</p>
+            {% endif %}
+            {% if inst_name %}
+            <p class="truncate text-[11px] text-slate-500">{{ inst_name }}</p>
+            {% endif %}
+            {% if started %}
+            <p class="mt-1 text-[11px] tabular-nums text-slate-500">Since {{ started }}</p>
+            {% endif %}
+          </div>
+        </a>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-xs text-slate-600">
+      No corroborated current officeholders are currently linked directly to {{ reg.name }}.
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- Scoped Public Finance & Projects Card -->
+  <section class="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs flex flex-col justify-between" aria-label="Scoped Public Finance and Projects">
+    <div>
+      <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-lg font-bold tracking-tight text-slate-900">Public Finance &amp; Projects</h2>
+          <p class="text-xs text-slate-500">Scoped appropriations, procurement &amp; delivery records.</p>
+        </div>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">NGN</span>
+      </div>
+
+      {% set fin_alloc = fin_totals.get('total_allocated_ngn', fin_totals.get('allocated_ngn', 0)) if fin_totals is mapping else 0 %}
+      {% set fin_exec = fin_totals.get('budget_execution_pct', fin_totals.get('execution_pct', 0)) if fin_totals is mapping else 0 %}
+      {% set fin_proc = fin_totals.get('procurement_total_ngn', fin_totals.get('total_awards_ngn', fin_totals.get('awards_total_ngn', 0))) if fin_totals is mapping else 0 %}
+      {% set fin_proj = fin_totals.get('projects_count', 0) if fin_totals is mapping else 0 %}
+      {% set fin_gaps = fin.get('delivery_gap_alerts_count', fin.get('gap_alerts_count', (fin.get('delivery_gap_alerts', [])|length))) if fin is mapping else 0 %}
+
+      <dl class="mt-4 grid grid-cols-2 gap-3">
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Allocated NGN</dt>
+          <dd class="mt-1 text-lg font-bold tabular-nums text-slate-900">{{ fmt_ngn(fin_alloc) }}</dd>
+        </div>
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Execution %</dt>
+          <dd class="mt-1 text-lg font-bold tabular-nums text-emerald-700">{{ "%.1f"|format(fin_exec|float) }}%</dd>
+        </div>
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Procurement Total</dt>
+          <dd class="mt-1 text-lg font-bold tabular-nums text-slate-900">{{ fmt_ngn(fin_proc) }}</dd>
+        </div>
+        <div class="rounded-xl border {{ 'border-amber-200 bg-amber-50/50' if fin_gaps else 'border-slate-200 bg-slate-50/70' }} p-3.5">
+          <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Projects Count</dt>
+          <dd class="mt-1 text-lg font-bold tabular-nums text-slate-900">
+            {{ fin_proj }}
+            {% if fin_gaps %}
+            <span class="ml-1 text-xs font-semibold text-red-700">({{ fin_gaps }} alert{{ '' if fin_gaps == 1 else 's' }})</span>
+            {% endif %}
+          </dd>
+        </div>
+      </dl>
+    </div>
+
+    <div class="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between gap-2">
+      <span class="text-xs text-slate-500">Filter full ledger by jurisdiction</span>
+      <a href="/finance?state={{ finance_state_slug }}" class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Explore Full Finance View &rarr;
+      </a>
+    </div>
+  </section>
+</div>
+
+<!-- Electoral History & Party Transitions -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Electoral History and Party Transitions">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Electoral History &amp; Party Transitions</h2>
+      <p class="text-xs text-slate-500">Recorded election contests, winning margins, party transitions, and disputed outcomes.</p>
+    </div>
+    <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+      {{ contests|length }} contest{{ '' if contests|length == 1 else 's' }}
+    </span>
+  </div>
+
+  {% if party_shifts %}
+  <div class="mt-4 flex flex-wrap items-center gap-2">
+    <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Party Transitions:</span>
+    {% for shift in party_shifts %}
+      {% if shift is mapping %}
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900">
+        {% if shift.get('from_year') or shift.get('to_year') %}
+        <span class="tabular-nums text-emerald-700">{{ shift.get('from_year', '') }}&ndash;{{ shift.get('to_year', '') }}:</span>
+        {% endif %}
+        <span class="uppercase">{{ shift.get('from_party', '') }}</span>
+        <span>&rarr;</span>
+        <span class="uppercase">{{ shift.get('to_party', '') }}</span>
+      </span>
+      {% else %}
+      <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900">
+        {{ shift }}
+      </span>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if contests %}
+  <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200">
+    <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+      <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+        <tr>
+          <th class="px-4 py-2.5">Year</th>
+          <th class="px-4 py-2.5">Election</th>
+          <th class="px-4 py-2.5">Constituency</th>
+          <th class="px-4 py-2.5">Candidate</th>
+          <th class="px-4 py-2.5">Party</th>
+          <th class="px-4 py-2.5 text-right">Votes</th>
+          <th class="px-4 py-2.5">Outcome</th>
+          <th class="px-4 py-2.5 text-right">Source</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        {% for c in contests %}
+          {% set c_rows = (c.get('results') if (c is mapping and c.get('results')) else ([c.get('winner')] if (c is mapping and c.get('winner')) else [c])) %}
+          {% for row in c_rows %}
+            {% set c_slug = row.get('official_slug') if row is mapping else none %}
+            {% set c_disputed = (row.get('disputed', c.get('disputed', false)) if row is mapping else row.disputed) %}
+            {% set c_winner = row.get('is_winner', false) if row is mapping else row.is_winner %}
+            {% set c_year = row.get('election_year', c.get('election_year', '')) if row is mapping else row.election_year %}
+            {% set c_kind = row.get('election_kind', c.get('election_kind', '')) if row is mapping else row.election_kind %}
+            {% set c_const = row.get('constituency', c.get('constituency', '')) if row is mapping else row.constituency %}
+            {% set c_cand = row.get('candidate_name', '') if row is mapping else row.candidate_name %}
+            {% set c_party = row.get('party_slug', '') if row is mapping else row.party_slug %}
+            {% set c_votes = row.get('votes', none) if row is mapping else row.votes %}
+            {% set c_share = row.get('vote_share_pct', none) if row is mapping else row.vote_share_pct %}
+            {% set c_src_url = row.get('source_url', none) if row is mapping else row.source_url %}
+            {% set c_src_name = row.get('source_name', none) if row is mapping else row.source_name %}
+        <tr class="hover:bg-slate-50/70">
+          <td class="px-4 py-3 font-semibold tabular-nums text-slate-800">{{ c_year }}</td>
+          <td class="px-4 py-3 text-xs capitalize text-slate-600">{{ (c_kind|default('')) | replace('_', ' ') }}</td>
+          <td class="px-4 py-3 text-xs font-medium text-slate-800">{{ c_const }}</td>
+          <td class="px-4 py-3 font-semibold text-slate-900">
+            {% if c_slug %}
+            <a href="/officials/{{ c_slug }}" class="hover:text-emerald-700 hover:underline">{{ c_cand }}</a>
+            {% else %}
+            {{ c_cand }}
+            {% endif %}
+          </td>
+          <td class="px-4 py-3">
+            <span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-bold uppercase text-slate-700">
+              {{ c_party }}
+            </span>
+          </td>
+          <td class="px-4 py-3 text-right tabular-nums text-xs text-slate-700">
+            {{ "{:,}".format(c_votes|int) if c_votes is not none else '—' }}
+            {% if c_share is not none %}
+            <span class="text-slate-500">({{ "%.1f"|format(c_share|float) }}%)</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3">
+            <div class="flex flex-wrap items-center gap-1">
+              {% if c_winner %}
+              <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">Winner</span>
+              {% else %}
+              <span class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600">Contested</span>
+              {% endif %}
+              {% if c_disputed %}
+              <span class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Disputed</span>
+              {% endif %}
+            </div>
+          </td>
+          <td class="px-4 py-3 text-right text-xs">
+            {% if c_src_url %}
+            <a href="{{ c_src_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ c_src_name|default('Source') }} &nearr;</a>
+            {% else %}
+            <span class="text-slate-500">{{ c_src_name|default('INEC / Record') }}</span>
+            {% endif %}
+          </td>
+        </tr>
+          {% endfor %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="mt-4 text-xs text-slate-500">No electoral contest records indexed for {{ reg.name }} yet.</p>
+  {% endif %}
+</section>
+
+<!-- Child LGAs Grid -->
+{% if child_lgas %}
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Local Government Areas in {{ reg.name }}">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Local Government Areas ({{ child_lgas|length }})</h2>
+      <p class="text-xs text-slate-500">Click an LGA card to inspect local chairmanships, seat status, and native officials.</p>
+    </div>
+    <a href="/local-governments?state={{ reg.slug }}" class="text-xs font-semibold text-emerald-700 hover:text-emerald-800">
+      Open Table View &rarr;
+    </a>
+  </div>
+
+  <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+    {% for lga in child_lgas %}
+      {% set lga_reg = lga.region if (lga is mapping and lga.region is defined) else lga %}
+      {% set lga_slug = lga_reg.slug if lga_reg.slug is defined else lga.get('slug', '') %}
+      {% set lga_name = lga_reg.name if lga_reg.name is defined else lga.get('name', '') %}
+      {% set lga_code = lga_reg.code if lga_reg.code is defined else lga.get('code', '') %}
+      {% set occ = (lga.get('occupancy_status', lga.get('seat_status', lga.get('status', 'incumbent_unknown'))) if lga is mapping else 'incumbent_unknown') | lower %}
+      {% set chair_name = lga.get('chairman_name', lga.get('incumbent_name', '')) if lga is mapping else '' %}
+      <a href="/regions/{{ lga_slug }}" class="rounded-xl border border-slate-200 bg-slate-50/60 p-4 hover:border-emerald-300 hover:bg-white transition-colors block">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-slate-900">{{ lga_name }}</h3>
+            {% if lga_code %}
+            <p class="text-[11px] font-mono text-slate-400">{{ lga_code }}</p>
+            {% endif %}
+          </div>
+          <span class="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize {{ 'border-emerald-200 bg-emerald-50 text-emerald-800' if occ == 'occupied_verified' else ('border-amber-200 bg-amber-50 text-amber-800' if occ == 'occupied_acting' else ('border-red-200 bg-red-50 text-red-800' if occ == 'confirmed_vacant' else 'border-slate-200 bg-white text-slate-600')) }}">
+            {{ occ | replace('_', ' ') }}
+          </span>
+        </div>
+        {% if chair_name %}
+        <p class="mt-2 text-xs text-slate-600 truncate">Chair: <strong class="text-slate-800">{{ chair_name }}</strong></p>
+        {% endif %}
+      </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<!-- Recent Office Moves & Civic Activities -->
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+  <!-- Recent Office Moves -->
+  <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Recent Office Moves">
+    <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+      <h2 class="text-base font-bold text-slate-900">Recent Office Moves</h2>
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
+        {{ recent_moves|length }}
+      </span>
+    </div>
+
+    {% if recent_moves %}
+    <ul class="mt-3 divide-y divide-slate-100">
+      {% for mv in recent_moves %}
+      <li class="py-3 first:pt-0 last:pb-0">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            {% set mv_slug = mv.get('official_slug') if mv is mapping else (mv.official_slug|default('')) %}
+            {% if mv_slug %}
+            <a href="/officials/{{ mv_slug }}" class="text-sm font-semibold text-slate-900 hover:text-emerald-700">
+              {{ mv.official_name }}
+            </a>
+            {% else %}
+            <span class="text-sm font-semibold text-slate-900">{{ mv.official_name|default(mv.to_title|default('Office Move')) }}</span>
+            {% endif %}
+            <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold capitalize text-emerald-800">
+              {{ (mv.move_kind|default('move')) | replace('_', ' ') }}
+            </span>
+          </div>
+          {% if mv.effective_on %}
+          <span class="text-xs tabular-nums text-slate-500">{{ mv.effective_on }}</span>
+          {% endif %}
+        </div>
+        {% if mv.to_title or mv.institution_name %}
+        <p class="mt-1 text-xs text-slate-600">{{ mv.to_title|default('') }}{% if mv.institution_name %} &middot; {{ mv.institution_name }}{% endif %}</p>
+        {% endif %}
+        {% if mv.source_url %}
+        <a href="{{ mv.source_url }}" target="_blank" rel="noopener noreferrer" class="mt-1 inline-block text-[11px] font-medium text-emerald-700 hover:underline">{{ mv.source_name|default('Source') }} &nearr;</a>
+        {% elif mv.source_name %}
+        <span class="mt-1 inline-block text-[11px] text-slate-500">Source: {{ mv.source_name }}</span>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="mt-3 text-xs text-slate-500">No recent verified office moves recorded for {{ reg.name }}.</p>
+    {% endif %}
+  </section>
+
+  <!-- Civic Activities -->
+  <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs" aria-label="Civic and Judicial Activities">
+    <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+      <h2 class="text-base font-bold text-slate-900">Civic &amp; Legislative Activities</h2>
+      <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+        {{ civic_activities|length }}
+      </span>
+    </div>
+
+    {% if civic_activities %}
+    <ul class="mt-3 divide-y divide-slate-100">
+      {% for act in civic_activities %}
+        {% set act_status = (act.status|default('reported'))|lower %}
+      <li class="py-3 first:pt-0 last:pb-0">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold uppercase text-slate-700">
+              {{ (act.kind|default('activity')) | replace('_', ' ') }}
+            </span>
+            <span class="rounded-full border px-2 py-0.5 text-[11px] font-semibold capitalize {{ 'border-amber-200 bg-amber-50 text-amber-800' if act_status in ['allegation', 'charged'] else 'border-emerald-200 bg-emerald-50 text-emerald-800' }}">
+              {{ act_status | replace('_', ' ') }}
+            </span>
+          </div>
+          {% if act.event_date %}
+          <span class="text-xs tabular-nums text-slate-500">{{ act.event_date }}</span>
+          {% endif %}
+        </div>
+        <p class="mt-1.5 text-sm font-semibold text-slate-900">{{ act.title }}</p>
+        {% if act.summary %}
+        <p class="mt-1 text-xs leading-relaxed text-slate-600">{{ act.summary }}</p>
+        {% endif %}
+        {% if act.source_url %}
+        <a href="{{ act.source_url }}" target="_blank" rel="noopener noreferrer" class="mt-1 inline-block text-[11px] font-medium text-emerald-700 hover:underline">{{ act.source_name|default('Source') }} &nearr;</a>
+        {% elif act.source_name %}
+        <span class="mt-1 inline-block text-[11px] text-slate-500">Source: {{ act.source_name }}</span>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="mt-3 text-xs text-slate-500">No recent civic or judicial activity events linked to {{ reg.name }}.</p>
+    {% endif %}
+  </section>
+</div>
+
+<!-- Source Citations -->
+<section class="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-xs" aria-label="Source Citations">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700">Source Citations ({{ citations|length }})</h2>
+    <span class="text-[11px] text-slate-500">Verified public records only</span>
+  </div>
+  {% if citations %}
+  <ul class="mt-3 flex flex-wrap gap-2">
+    {% for cite in citations %}
+    <li class="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
+      {% if cite.source_url %}
+      <a href="{{ cite.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">
+        {{ cite.source_name|default(cite.source_url) }} &nearr;
+      </a>
+      {% else %}
+      <span>{{ cite.source_name|default('Verified Public Record') }}</span>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="mt-2 text-xs text-slate-500">Individual section citations are attached inline above where public-record URLs are available.</p>
+  {% endif %}
+</section>
+{% endblock %}

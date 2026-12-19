@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 
 from app.alerts.service import subscribe_official, unsubscribe_by_token
 from app.analytics.coverage import national_coverage_report
+from app.analytics.finance import public_finance_summary, region_intelligence_profile
 from app.analytics.intelligence import ask_gov_insights, weekly_governance_changes
 from app.analytics.velocity import trending_officials
 from app.auth.entitlements import (
@@ -33,6 +34,12 @@ from app.curation.bulk_import import import_officials_csv
 from app.curation.enrichment_queue import discover_enrichment_gaps, process_enrichment_queue
 from app.curation.official_sources import ingest_inec_officials_csv
 from app.curation.pipeline import run_all_curation
+from app.curation.public_finance import (
+    ingest_budgets_csv,
+    ingest_election_results_csv,
+    ingest_procurement_csv,
+    ingest_projects_csv,
+)
 from app.curation.wikidata_officials import sync_wikidata_batch
 from app.database import get_session
 from app.guardian.checks import run_all_checks
@@ -41,6 +48,7 @@ from app.models import (
     ORG_TYPES,
     ActivityEvent,
     AdminRegion,
+    BudgetAllocation,
     Correction,
     CuratedItem,
     CuratedItemOfficial,
@@ -48,6 +56,7 @@ from app.models import (
     GeneratedReport,
     GkgArticle,
     GkgArticleOfficial,
+    GovernmentProject,
     Institution,
     OfficeMove,
     Official,
@@ -55,6 +64,7 @@ from app.models import (
     OperationalRun,
     PartyMembership,
     Position,
+    ProcurementAward,
     ProInquiry,
     Source,
     SubscriberKey,
@@ -1277,6 +1287,66 @@ def admin_import_inec(
     return RedirectResponse("/admin/coverage?msg=" + quote_plus(msg), status_code=303)
 
 
+@router.post("/admin/import/finance")
+def admin_import_finance(
+    kind: str = Form(default="budgets"),
+    csv_text: str = Form(...),
+    source_name: str = Form(default=""),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    clean_kind = kind.strip().lower()
+    importers = {
+        "budgets": (ingest_budgets_csv, "Budget Office of the Federation"),
+        "procurement": (ingest_procurement_csv, "Bureau of Public Procurement"),
+        "projects": (ingest_projects_csv, "Tracka / Public Project Registry"),
+    }
+    if clean_kind not in importers:
+        raise HTTPException(status_code=400, detail=f"Unsupported finance import kind: {clean_kind}")
+    fn, default_source = importers[clean_kind]
+    try:
+        summary = fn(
+            session,
+            csv_text,
+            source_name=source_name.strip() or default_source,
+            source_url=source_url.strip(),
+        )
+        bump_generation()
+        msg = (
+            f"Finance import ({clean_kind}): {summary.get('rows_processed', 0)} rows, "
+            f"{summary.get('created', 0)} created, {summary.get('updated', 0)} updated"
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Finance import ({clean_kind}) failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
+@router.post("/admin/import/elections")
+def admin_import_elections(
+    csv_text: str = Form(...),
+    source_name: str = Form(default="INEC Election Results"),
+    source_url: str = Form(default=""),
+    _: None = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        summary = ingest_election_results_csv(
+            session,
+            csv_text,
+            source_name=source_name.strip() or "INEC Election Results",
+            source_url=source_url.strip(),
+        )
+        bump_generation()
+        msg = (
+            f"Elections import: {summary.get('rows_processed', 0)} rows, "
+            f"{summary.get('created', 0)} created, {summary.get('updated', 0)} updated"
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = f"Elections import failed: {exc}"
+    return RedirectResponse("/admin?msg=" + quote_plus(msg), status_code=303)
+
+
 @router.post("/admin/pro/keys/create", response_class=HTMLResponse)
 def admin_create_pro_key(
     request: Request,
@@ -1355,6 +1425,144 @@ def seats_explorer(
             "vacancies": vacancies,
             "seats": seats,
             "selected_seat": selected_seat,
+        },
+    )
+
+
+@router.get("/finance", response_class=HTMLResponse)
+def finance_dashboard(
+    request: Request,
+    fiscal_year: str = Query(default=""),
+    state: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    parsed_year: int | None = None
+    if fiscal_year.strip().isdigit():
+        parsed_year = int(fiscal_year.strip())
+    selected_state = state.strip()
+
+    raw_summary = public_finance_summary(
+        session,
+        fiscal_year=parsed_year,
+        region_slug=selected_state or None,
+    )
+    totals = raw_summary.get("totals", {})
+    summary = {
+        **raw_summary,
+        **totals,
+        "execution_pct": totals.get("budget_execution_pct", 0.0),
+    }
+
+    region_ids: list[int] | None = None
+    if selected_state:
+        reg = session.exec(select(AdminRegion).where(AdminRegion.slug == selected_state)).first()
+        if reg and reg.id is not None:
+            region_ids = [reg.id]
+            if reg.kind == "state":
+                children = session.exec(select(AdminRegion.id).where(AdminRegion.parent_id == reg.id)).all()
+                region_ids.extend([cid for cid in children if cid is not None])
+        else:
+            region_ids = []
+
+    b_stmt = select(BudgetAllocation)
+    p_stmt = select(ProcurementAward)
+    g_stmt = select(GovernmentProject)
+    if parsed_year is not None:
+        b_stmt = b_stmt.where(BudgetAllocation.fiscal_year == parsed_year)
+        g_stmt = g_stmt.where(GovernmentProject.fiscal_year == parsed_year)
+    if region_ids is not None:
+        if region_ids:
+            b_stmt = b_stmt.where(BudgetAllocation.region_id.in_(region_ids))
+            p_stmt = p_stmt.where(ProcurementAward.region_id.in_(region_ids))
+            g_stmt = g_stmt.where(GovernmentProject.region_id.in_(region_ids))
+        else:
+            b_stmt = b_stmt.where(BudgetAllocation.id == -1)
+            p_stmt = p_stmt.where(ProcurementAward.id == -1)
+            g_stmt = g_stmt.where(GovernmentProject.id == -1)
+
+    inst_map = {i.id: i for i in session.exec(select(Institution))}
+    reg_map = {r.id: r for r in session.exec(select(AdminRegion))}
+
+    budgets = [
+        {
+            "budget": b,
+            "institution_name": inst_map[b.institution_id].name if b.institution_id in inst_map else "",
+            "region_name": reg_map[b.region_id].name if b.region_id in reg_map else "",
+        }
+        for b in session.exec(b_stmt.order_by(BudgetAllocation.fiscal_year.desc(), BudgetAllocation.allocated_ngn.desc()).limit(100))
+    ]
+    awards = [
+        {
+            "award": a,
+            "institution_name": inst_map[a.institution_id].name if a.institution_id in inst_map else "",
+            "region_name": reg_map[a.region_id].name if a.region_id in reg_map else "",
+        }
+        for a in session.exec(p_stmt.order_by(ProcurementAward.amount_ngn.desc(), ProcurementAward.id.desc()).limit(100))
+    ]
+    projects = [
+        {
+            "project": g,
+            "institution_name": inst_map[g.institution_id].name if g.institution_id in inst_map else "",
+            "region_name": reg_map[g.region_id].name if g.region_id in reg_map else "",
+        }
+        for g in session.exec(g_stmt.order_by(GovernmentProject.budgeted_ngn.desc(), GovernmentProject.id.desc()).limit(100))
+    ]
+
+    states = sorted([r for r in reg_map.values() if r.kind == "state"], key=lambda r: r.name)
+    years = sorted(
+        {
+            y
+            for y in list(session.exec(select(BudgetAllocation.fiscal_year).distinct()))
+            + list(session.exec(select(GovernmentProject.fiscal_year).distinct()))
+            if y is not None
+        },
+        reverse=True,
+    )
+
+    return templates.TemplateResponse(
+        request,
+        "finance.html",
+        {
+            "title": "Public Finance, Procurement & Projects — Gov Insights",
+            "active_nav": "finance",
+            "summary": summary,
+            "budgets": budgets,
+            "awards": awards,
+            "projects": projects,
+            "states": states,
+            "years": years,
+            "selected_year": parsed_year or "",
+            "selected_state": selected_state,
+        },
+    )
+
+
+@router.get("/regions/{slug}", response_class=HTMLResponse)
+def region_detail_page(
+    request: Request,
+    slug: str,
+    session: Session = Depends(get_session),
+):
+    profile = region_intelligence_profile(session, slug)
+    if profile is None:
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {
+                "title": "Region Not Found — Gov Insights",
+                "status_code": 404,
+                "message": "The requested state, zone, or LGA could not be found.",
+            },
+            status_code=404,
+        )
+    region_name = profile["region"]["name"] if isinstance(profile["region"], dict) else profile["region"].name
+    return templates.TemplateResponse(
+        request,
+        "region_detail.html",
+        {
+            "title": f"{region_name} Intelligence Profile — Gov Insights",
+            "active_nav": "lgas",
+            "profile": profile,
         },
     )
 

@@ -11,6 +11,11 @@ from sqlmodel import Session, select
 
 from app.alerts.service import subscribe_watchlist, unsubscribe_by_token
 from app.analytics.coverage import national_coverage_report
+from app.analytics.finance import (
+    electoral_history_summary,
+    public_finance_summary,
+    region_intelligence_profile,
+)
 from app.analytics.intelligence import ask_gov_insights, weekly_governance_changes
 from app.analytics.velocity import trending_officials
 from app.auth.entitlements import Feature, features_for, require_entitlement, resolve_plan_tier
@@ -20,16 +25,19 @@ from app.guardian.checks import run_all_checks
 from app.models import (
     ActivityEvent,
     AdminRegion,
+    BudgetAllocation,
     CuratedItem,
     EducationRecord,
     GeneratedReport,
     GkgArticle,
     GkgArticleOfficial,
+    GovernmentProject,
     Institution,
     OfficeMove,
     Official,
     PartyMembership,
     Position,
+    ProcurementAward,
 )
 from app.people.succession import seat_coverage_summary, seat_timeline, vacant_seats
 from app.people.temporal import current_clause
@@ -491,3 +499,127 @@ def api_unsubscribe_alert(token: str, session: Session = Depends(get_session)):
     if not ok:
         raise HTTPException(status_code=404, detail="Unsubscribe token not found")
     return {"ok": True, "unsubscribed": True}
+
+
+def _scope_region_ids(session: Session, region_slug: str) -> list[int] | None:
+    slug = region_slug.strip()
+    if not slug:
+        return None
+    region = session.exec(select(AdminRegion).where(AdminRegion.slug == slug)).first()
+    if region is None or region.id is None:
+        return []
+    ids = [region.id]
+    if region.kind == "state":
+        children = session.exec(select(AdminRegion.id).where(AdminRegion.parent_id == region.id)).all()
+        ids.extend([cid for cid in children if cid is not None])
+    elif region.kind == "zone":
+        states = list(session.exec(select(AdminRegion).where(AdminRegion.parent_id == region.id)))
+        for st in states:
+            if st.id is not None:
+                ids.append(st.id)
+                lgas = session.exec(select(AdminRegion.id).where(AdminRegion.parent_id == st.id)).all()
+                ids.extend([lid for lid in lgas if lid is not None])
+    return ids
+
+
+@router.get("/finance/summary")
+def api_finance_summary(
+    fiscal_year: int | None = Query(default=None),
+    region_slug: str = Query(default=""),
+    institution_slug: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    return public_finance_summary(
+        session,
+        fiscal_year=fiscal_year,
+        region_slug=region_slug.strip() or None,
+        institution_slug=institution_slug.strip() or None,
+    )
+
+
+@router.get("/finance/budgets")
+def api_finance_budgets(
+    fiscal_year: int | None = Query(default=None),
+    region_slug: str = Query(default=""),
+    sector: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    session: Session = Depends(get_session),
+):
+    stmt = select(BudgetAllocation)
+    if fiscal_year is not None:
+        stmt = stmt.where(BudgetAllocation.fiscal_year == fiscal_year)
+    if sector.strip():
+        stmt = stmt.where(BudgetAllocation.sector == sector.strip().lower())
+    rids = _scope_region_ids(session, region_slug)
+    if rids is not None:
+        if not rids:
+            return {"count": 0, "items": []}
+        stmt = stmt.where(BudgetAllocation.region_id.in_(rids))
+    rows = list(session.exec(stmt.order_by(BudgetAllocation.fiscal_year.desc(), BudgetAllocation.allocated_ngn.desc()).limit(limit)))
+    return {"count": len(rows), "items": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.get("/finance/procurement")
+def api_finance_procurement(
+    region_slug: str = Query(default=""),
+    contractor: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    session: Session = Depends(get_session),
+):
+    stmt = select(ProcurementAward)
+    if contractor.strip():
+        stmt = stmt.where(ProcurementAward.contractor_name.ilike(f"%{contractor.strip()}%"))
+    rids = _scope_region_ids(session, region_slug)
+    if rids is not None:
+        if not rids:
+            return {"count": 0, "items": []}
+        stmt = stmt.where(ProcurementAward.region_id.in_(rids))
+    rows = list(session.exec(stmt.order_by(ProcurementAward.amount_ngn.desc(), ProcurementAward.id.desc()).limit(limit)))
+    return {"count": len(rows), "items": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.get("/finance/projects")
+def api_finance_projects(
+    region_slug: str = Query(default=""),
+    status: str = Query(default=""),
+    sector: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+    session: Session = Depends(get_session),
+):
+    stmt = select(GovernmentProject)
+    if status.strip():
+        stmt = stmt.where(GovernmentProject.status == status.strip().lower())
+    if sector.strip():
+        stmt = stmt.where(GovernmentProject.sector == sector.strip().lower())
+    rids = _scope_region_ids(session, region_slug)
+    if rids is not None:
+        if not rids:
+            return {"count": 0, "items": []}
+        stmt = stmt.where(GovernmentProject.region_id.in_(rids))
+    rows = list(session.exec(stmt.order_by(GovernmentProject.budgeted_ngn.desc(), GovernmentProject.id.desc()).limit(limit)))
+    return {"count": len(rows), "items": [r.model_dump(mode="json") for r in rows]}
+
+
+@router.get("/elections")
+def api_elections(
+    election_year: int | None = Query(default=None),
+    region_slug: str = Query(default=""),
+    seat_slug: str = Query(default=""),
+    party_slug: str = Query(default=""),
+    session: Session = Depends(get_session),
+):
+    return electoral_history_summary(
+        session,
+        election_year=election_year,
+        region_slug=region_slug.strip() or None,
+        seat_slug=seat_slug.strip() or None,
+        party_slug=party_slug.strip() or None,
+    )
+
+
+@router.get("/regions/{slug}/intelligence")
+def api_region_intelligence(slug: str, session: Session = Depends(get_session)):
+    profile = region_intelligence_profile(session, slug)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Region not found")
+    return profile

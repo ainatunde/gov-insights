@@ -56,14 +56,21 @@
   <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
     <h2 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">
       {% if selected_state %}
-        {{ selected_state.name }} Local Government Councils ({{ lgas|length }})
+        <a href="/regions/{{ selected_state.slug }}" class="hover:text-emerald-700 hover:underline transition-colors">{{ selected_state.name }}</a> Local Government Councils ({{ lgas|length }})
       {% else %}
         Local Government Councils ({{ lgas|length }})
       {% endif %}
     </h2>
-    {% if selected_state and selected_state.capital %}
-    <span class="text-xs text-slate-600">State Capital: <strong class="text-slate-900">{{ selected_state.capital }}</strong></span>
-    {% endif %}
+    <div class="flex flex-wrap items-center gap-2">
+      {% if selected_state and selected_state.capital %}
+      <span class="text-xs text-slate-600">State Capital: <strong class="text-slate-900">{{ selected_state.capital }}</strong></span>
+      {% endif %}
+      {% if selected_state %}
+      <a href="/regions/{{ selected_state.slug }}" class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors">
+        State Profile &rarr;
+      </a>
+      {% endif %}
+    </div>
   </div>
 
   {% if lgas %}
@@ -85,7 +92,7 @@
             {% set inst = row.institution %}
             <tr class="hover:bg-slate-50/70">
               <td class="px-4 py-3.5 font-semibold text-slate-900">
-                {{ reg.name }}
+                <a href="/regions/{{ reg.slug }}" class="hover:text-emerald-700 hover:underline">{{ reg.name }}</a>
                 {% if reg.code %}
                 <span class="ml-1.5 text-[11px] font-normal tabular-nums text-slate-400">{{ reg.code }}</span>
                 {% endif %}
@@ -147,7 +154,9 @@
         <div class="p-4">
           <div class="flex items-start justify-between gap-2">
             <div>
-              <h3 class="text-sm font-bold text-slate-900">{{ reg.name }}</h3>
+              <h3 class="text-sm font-bold text-slate-900">
+                <a href="/regions/{{ reg.slug }}" class="hover:text-emerald-700 hover:underline">{{ reg.name }}</a>
+              </h3>
               <p class="text-[11px] text-slate-500 tabular-nums">{{ row.natives_count|default(0) }} native official{{ '' if row.natives_count == 1 else 's' }} tracked</p>
             </div>
             {% if row.current_leaders %}

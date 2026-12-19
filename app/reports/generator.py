@@ -21,12 +21,14 @@ from app.guardian.checks import run_all_checks
 from app.models import (
     ActivityEvent,
     AdminRegion,
+    BudgetAllocation,
     CuratedItem,
     CuratedItemOfficial,
     EducationRecord,
     GeneratedReport,
     GkgArticle,
     GkgArticleOfficial,
+    GovernmentProject,
     Institution,
     OfficeMove,
     OfficeSeat,
@@ -34,6 +36,7 @@ from app.models import (
     OfficialRelation,
     PartyMembership,
     Position,
+    ProcurementAward,
     utcnow,
 )
 from app.people.succession import seat_coverage_summary, vacant_seats
@@ -110,6 +113,15 @@ REPORT_CATALOG: dict[str, dict[str, str]] = {
         "summary": (
             "Verified directory of incumbent federal, judicial, state, and legislative "
             "officeholders with canonical seat citations."
+        ),
+    },
+    "procurement-budget-monitor": {
+        "title": "Public Procurement, Budget & Project Intelligence",
+        "cadence": "Weekly",
+        "audience": "Contractors, Banks, NGOs, Development Agencies",
+        "summary": (
+            "Budget allocations vs. expenditure, public procurement contract awards, "
+            "project delivery tracking, and stalled-disbursement alerts."
         ),
     },
 }
@@ -2173,6 +2185,302 @@ def _build_government_leadership_directory(
     }
 
 
+def _fmt_ngn(amount: float | None, *, compact: bool = False) -> str:
+    """Format a Naira amount into PDF-safe Helvetica text via _pdf_safe."""
+    if amount is None:
+        return "N/A"
+    val = float(amount)
+    if compact:
+        abs_val = abs(val)
+        if abs_val >= 1_000_000_000_000:
+            raw = f"\u20a6{val / 1_000_000_000_000:.2f}T"
+        elif abs_val >= 1_000_000_000:
+            raw = f"\u20a6{val / 1_000_000_000:.2f}B"
+        elif abs_val >= 1_000_000:
+            raw = f"\u20a6{val / 1_000_000:.1f}M"
+        elif abs_val >= 1_000:
+            raw = f"\u20a6{val / 1_000:.1f}K"
+        else:
+            raw = f"\u20a6{val:,.0f}"
+        return _pdf_safe(raw)
+    return _pdf_safe(f"\u20a6{val:,.0f}")
+
+
+def _is_project_delivery_gap(project: GovernmentProject) -> bool:
+    """Return True if a project is stalled/abandoned or >50% disbursed with <50% completion."""
+    status_l = (project.status or "").strip().lower()
+    if status_l in {"stalled", "abandoned"}:
+        return True
+    if (
+        project.budgeted_ngn > 0
+        and project.disbursed_ngn is not None
+        and (float(project.disbursed_ngn) / float(project.budgeted_ngn)) > 0.50
+        and project.completion_pct < 50
+    ):
+        return True
+    return False
+
+
+def _build_procurement_budget_monitor(
+    session: Session,
+    pdf: _BriefPDF,
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, Any]:
+    """Build the Public Procurement, Budget & Project Intelligence brief."""
+    budgets = list(
+        session.exec(
+            select(BudgetAllocation).order_by(
+                desc(BudgetAllocation.fiscal_year),
+                desc(BudgetAllocation.allocated_ngn),
+                desc(BudgetAllocation.id),
+            )
+        )
+    )
+    awards = list(
+        session.exec(
+            select(ProcurementAward)
+            .where(
+                *_date_or_dt_clauses(
+                    ProcurementAward.award_date,
+                    ProcurementAward.created_at,
+                    period_start,
+                    period_end,
+                )
+            )
+            .order_by(
+                desc(ProcurementAward.award_date),
+                desc(ProcurementAward.amount_ngn),
+                desc(ProcurementAward.id),
+            )
+        )
+    )
+    projects = list(
+        session.exec(
+            select(GovernmentProject).order_by(
+                desc(GovernmentProject.budgeted_ngn),
+                desc(GovernmentProject.id),
+            )
+        )
+    )
+
+    inst_ids = (
+        {b.institution_id for b in budgets if b.institution_id is not None}
+        | {a.institution_id for a in awards if a.institution_id is not None}
+        | {p.institution_id for p in projects if p.institution_id is not None}
+    )
+    reg_ids = (
+        {b.region_id for b in budgets if b.region_id is not None}
+        | {a.region_id for a in awards if a.region_id is not None}
+        | {p.region_id for p in projects if p.region_id is not None}
+    )
+    institutions = _institutions_map(session, inst_ids)
+    regions = (
+        {
+            r.id: r
+            for r in session.exec(select(AdminRegion).where(AdminRegion.id.in_(list(reg_ids))))
+            if r.id is not None
+        }
+        if reg_ids
+        else {}
+    )
+
+    total_allocated = sum(float(b.allocated_ngn or 0.0) for b in budgets)
+    total_expended = sum(float(b.expended_ngn or 0.0) for b in budgets)
+    execution_pct = (
+        round((total_expended / total_allocated) * 100.0, 1) if total_allocated > 0 else 0.0
+    )
+    total_awards_ngn = sum(float(a.amount_ngn or 0.0) for a in awards)
+    gap_projects = [p for p in projects if _is_project_delivery_gap(p)]
+
+    _render_kpis(
+        pdf,
+        [
+            ("Allocated NGN", _fmt_ngn(total_allocated, compact=True)),
+            ("Execution %", f"{execution_pct:.1f}%"),
+            ("Awards Total", _fmt_ngn(total_awards_ngn, compact=True)),
+            ("Projects Tracked", len(projects)),
+            ("Gap Alerts", len(gap_projects)),
+        ],
+    )
+
+    # 1. Budget Allocations & Expenditure (up to 15 rows)
+    _render_section_header(
+        pdf,
+        "1. Budget Allocations & Expenditure",
+        "Public appropriations, expenditure execution rates, and cited fiscal records (top 15 by fiscal year & allocation).",
+    )
+    if budgets:
+        budget_rows: list[list[str]] = []
+        for b in budgets[:15]:
+            inst = institutions.get(b.institution_id) if b.institution_id else None
+            reg = regions.get(b.region_id) if b.region_id else None
+            scope_label = inst.name if inst else (reg.name if reg else b.sector.replace("_", " ").title())
+            exec_val = (
+                f"{(float(b.expended_ngn) / float(b.allocated_ngn)) * 100.0:.1f}%"
+                if (b.allocated_ngn > 0 and b.expended_ngn is not None)
+                else "N/A"
+            )
+            budget_rows.append(
+                [
+                    f"FY{b.fiscal_year} {b.sector.title()}",
+                    f"{b.title} ({scope_label})",
+                    _fmt_ngn(b.allocated_ngn, compact=True),
+                    _fmt_ngn(b.expended_ngn, compact=True),
+                    exec_val,
+                ]
+            )
+        _render_table(
+            pdf,
+            ["FY / Sector", "Budget Line & Scope", "Allocated", "Expended", "Exec %"],
+            budget_rows,
+            [0.18, 0.38, 0.16, 0.16, 0.12],
+        )
+        budget_sources = sorted({b.source_name for b in budgets[:15] if b.source_name})
+        if budget_sources:
+            pdf.ensure_space(8)
+            pdf.set_x(pdf.l_margin)
+            pdf.set_font("Helvetica", size=7.5)
+            pdf.set_text_color(*_SLATE_500)
+            pdf.multi_cell(
+                pdf.epw,
+                3.8,
+                _pdf_safe(f"Budget sources cited: {', '.join(budget_sources[:6])}"),
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
+            pdf.set_y(pdf.get_y() + 2.5)
+    else:
+        _render_empty(pdf, "No budget allocation records available in the database.")
+
+    # 2. Public Procurement Awards (up to 15 rows, respecting [period_start, period_end])
+    _render_section_header(
+        pdf,
+        "2. Public Procurement Contract Awards",
+        "Verified contract awards within the reporting period with contractor, RC number, and source citation.",
+    )
+    if awards:
+        for a in awards[:15]:
+            inst = institutions.get(a.institution_id) if a.institution_id else None
+            reg = regions.get(a.region_id) if a.region_id else None
+            inst_part = inst.name if inst else (reg.name if reg else "Public Procuring Entity")
+            rc_part = f"RC: {a.contractor_rc_number}" if a.contractor_rc_number else "RC: Not listed"
+            ref_part = f"Ref: {a.reference_code}  |  " if a.reference_code else ""
+            method_label = (a.procurement_method or "open_competitive").replace("_", " ").title()
+            heading = f"{a.title} - {_fmt_ngn(a.amount_ngn, compact=False)}"
+            meta = (
+                f"Contractor: {a.contractor_name} ({rc_part})  |  "
+                f"{inst_part}  |  Method: {method_label}  |  Awarded: {_fmt_date(a.award_date)}"
+            )
+            body = f"{ref_part}Contract Status: {(a.status or 'awarded').replace('_', ' ').title()}"
+            _render_item_block(
+                pdf,
+                heading=heading,
+                meta=meta,
+                body=body,
+                citation=_fmt_citation(a.source_name, a.source_url, a.award_date),
+                status_color=_EMERALD,
+            )
+        if len(awards) > 15:
+            _render_empty(
+                pdf,
+                f"Showing top 15 of {len(awards)} procurement awards in period; visit /finance for full ledger.",
+            )
+    else:
+        _render_empty(pdf, "No public procurement awards recorded within this edition's reporting window.")
+
+    # 3. Government Project Delivery & Stalled/Gap Alerts
+    _render_section_header(
+        pdf,
+        "3. Government Project Delivery & Stalled/Gap Alerts",
+        "Infrastructure and development projects flagging stalled/abandoned status or >50% disbursement with <50% physical completion.",
+    )
+    if projects:
+        ordered_projects = sorted(
+            projects,
+            key=lambda p: (
+                0 if _is_project_delivery_gap(p) else 1,
+                -float(p.budgeted_ngn or 0.0),
+                p.id or 0,
+            ),
+        )
+        for p in ordered_projects[:15]:
+            inst = institutions.get(p.institution_id) if p.institution_id else None
+            reg = regions.get(p.region_id) if p.region_id else None
+            status_l = (p.status or "announced").strip().lower()
+            is_stalled = status_l in {"stalled", "abandoned"}
+            disb_pct = (
+                round((float(p.disbursed_ngn) / float(p.budgeted_ngn)) * 100.0, 1)
+                if (p.budgeted_ngn > 0 and p.disbursed_ngn is not None)
+                else None
+            )
+            is_gap = _is_project_delivery_gap(p)
+            alert_suffix = "  |  DELIVERY GAP ALERT" if is_gap else ""
+            status_color = _RED_TEXT if is_stalled else (_AMBER_TEXT if is_gap else _EMERALD)
+            disb_text = (
+                f"{_fmt_ngn(p.disbursed_ngn, compact=True)} ({disb_pct:.0f}%)"
+                if disb_pct is not None
+                else "Not disclosed"
+            )
+            meta = (
+                f"Status: {status_l.replace('_', ' ').upper()}{alert_suffix}  |  "
+                f"Budget: {_fmt_ngn(p.budgeted_ngn, compact=True)}  |  "
+                f"Disbursed: {disb_text}  |  Completion: {p.completion_pct}%"
+            )
+            detail_parts = [f"Sector: {p.sector.replace('_', ' ').title()}"]
+            if inst:
+                detail_parts.append(f"Entity: {inst.name}")
+            if reg:
+                detail_parts.append(f"Region: {reg.name}")
+            if p.contractor_name:
+                detail_parts.append(f"Contractor: {p.contractor_name}")
+            if p.summary:
+                detail_parts.append(p.summary)
+            _render_item_block(
+                pdf,
+                heading=p.title,
+                meta=meta,
+                body=" | ".join(detail_parts),
+                citation=_fmt_citation(p.source_name, p.source_url, p.announced_on),
+                status_color=status_color,
+            )
+    else:
+        _render_empty(pdf, "No government project delivery records available.")
+
+    _render_coverage_disclosure(
+        pdf,
+        period_start=period_start,
+        period_end=period_end,
+        notes=[
+            (
+                "Public-record scope: figures reflect federal and state appropriation records, "
+                "public procurement disclosures (including BPP and ministry award notices), and "
+                "published agency project monitoring reports."
+            ),
+            (
+                "Delivery-gap indicators flag projects reported as stalled/abandoned or showing "
+                ">50% disbursement alongside <50% reported physical completion; these indicators "
+                "highlight monitoring variances only and carry no implication of misconduct or liability."
+            ),
+            (
+                "Naira values are formatted with NGN prefixes for PDF typography compatibility."
+            ),
+        ],
+    )
+
+    return {
+        "budgets_count": len(budgets),
+        "total_allocated_ngn": round(total_allocated, 2),
+        "total_expended_ngn": round(total_expended, 2),
+        "execution_pct": execution_pct,
+        "awards_count": len(awards),
+        "total_awards_ngn": round(total_awards_ngn, 2),
+        "projects_count": len(projects),
+        "delivery_gap_alerts": len(gap_projects),
+    }
+
+
 _BUILDERS = {
     "nigeria-government-brief": _build_nigeria_government_brief,
     "appointments-tracker": _build_appointments_tracker,
@@ -2182,6 +2490,7 @@ _BUILDERS = {
     "state-lga-monitor": _build_state_lga_monitor,
     "regulatory-policy-monitor": _build_regulatory_policy_monitor,
     "government-leadership-directory": _build_government_leadership_directory,
+    "procurement-budget-monitor": _build_procurement_budget_monitor,
 }
 
 

@@ -119,6 +119,16 @@ ACTIVITY_STATUSES = (
     "concluded",
     "reported",
 )
+PROJECT_STATUSES = ("announced", "procurement", "in_progress", "stalled", "completed", "abandoned")
+ELECTION_KINDS = (
+    "presidential",
+    "gubernatorial",
+    "senatorial",
+    "house_of_reps",
+    "state_assembly",
+    "lga_chairmanship",
+    "bye_election",
+)
 
 
 class SourceType(str, Enum):
@@ -559,3 +569,90 @@ class EnrichmentTask(SQLModel, table=True):
     decision_log: str = Field(default="")
     created_at: datetime = Field(default_factory=utcnow, index=True)
     updated_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class BudgetAllocation(SQLModel, table=True):
+    """Public budget allocation, release, and expenditure record."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    fiscal_year: int = Field(index=True)
+    institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    sector: str = Field(default="general", index=True)
+    budget_code: str | None = Field(default=None, index=True)
+    title: str = Field(index=True)
+    allocated_ngn: float = Field(default=0.0)
+    released_ngn: float | None = Field(default=None)
+    expended_ngn: float | None = Field(default=None)
+    source_name: str
+    source_url: str | None = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class ProcurementAward(SQLModel, table=True):
+    """Public procurement contract award record."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    reference_code: str | None = Field(default=None, index=True)
+    title: str = Field(index=True)
+    institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    approving_official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    contractor_name: str = Field(index=True)
+    contractor_rc_number: str | None = Field(default=None, index=True)
+    amount_ngn: float = Field(default=0.0)
+    award_date: date | None = Field(default=None, index=True)
+    procurement_method: str = Field(default="open_competitive", index=True)
+    status: str = Field(default="awarded", index=True)
+    source_name: str
+    source_url: str | None = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class GovernmentProject(SQLModel, table=True):
+    """Public infrastructure or development project with delivery tracking."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(index=True, unique=True)
+    title: str = Field(index=True)
+    sector: str = Field(default="infrastructure", index=True)
+    institution_id: int | None = Field(default=None, foreign_key="institution.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    overseeing_official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    procurement_award_id: int | None = Field(default=None, foreign_key="procurementaward.id", index=True)
+    fiscal_year: int | None = Field(default=None, index=True)
+    budgeted_ngn: float = Field(default=0.0)
+    disbursed_ngn: float | None = Field(default=None)
+    completion_pct: int = Field(default=0)
+    status: str = Field(default="announced", index=True)
+    announced_on: date | None = Field(default=None, index=True)
+    expected_completion_on: date | None = None
+    contractor_name: str | None = None
+    summary: str | None = None
+    source_name: str
+    source_url: str | None = None
+    last_verified_at: datetime | None = Field(default=None, index=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class ElectionResult(SQLModel, table=True):
+    """Historical or current Nigerian election result linked to seats and regions."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    election_year: int = Field(index=True)
+    election_date: date | None = Field(default=None, index=True)
+    election_kind: str = Field(default="gubernatorial", index=True)
+    constituency: str = Field(index=True)
+    seat_id: int | None = Field(default=None, foreign_key="officeseat.id", index=True)
+    region_id: int | None = Field(default=None, foreign_key="adminregion.id", index=True)
+    official_id: int | None = Field(default=None, foreign_key="official.id", index=True)
+    candidate_name: str = Field(index=True)
+    party_slug: str = Field(index=True)
+    votes: int = Field(default=0)
+    vote_share_pct: float | None = None
+    is_winner: bool = Field(default=False, index=True)
+    turnout_pct: float | None = None
+    disputed: bool = Field(default=False, index=True)
+    source_name: str
+    source_url: str | None = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)

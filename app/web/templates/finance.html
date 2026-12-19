@@ -1,0 +1,466 @@
+{% extends "base.html" %}
+
+{% macro fmt_ngn(val) -%}
+{%- if val is none -%}
+—
+{%- else -%}
+{%- set v = val | float -%}
+{%- if v >= 1000000000000 or v <= -1000000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000000) }}T
+{%- elif v >= 1000000000 or v <= -1000000000 -%}
+₦{{ "%.2f"|format(v / 1000000000) }}B
+{%- elif v >= 1000000 or v <= -1000000 -%}
+₦{{ "%.1f"|format(v / 1000000) }}M
+{%- else -%}
+₦{{ "{:,.0f}".format(v) }}
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}Public Finance, Procurement & Project Delivery{% endblock %}
+
+{% block content %}
+{% set sum = summary|default({}) %}
+{% set total_alloc = sum.get('total_allocated_ngn', sum.get('allocated_ngn', 0)) if sum is mapping else (sum.total_allocated_ngn|default(0)) %}
+{% set total_exp = sum.get('total_expended_ngn', sum.get('expended_ngn', 0)) if sum is mapping else (sum.total_expended_ngn|default(0)) %}
+{% set exec_pct = sum.get('execution_pct', 0) if sum is mapping else (sum.execution_pct|default(0)) %}
+{% set proc_total = sum.get('procurement_total_ngn', sum.get('total_awards_ngn', sum.get('awards_total_ngn', 0))) if sum is mapping else (sum.procurement_total_ngn|default(0)) %}
+{% set proc_count = sum.get('procurement_count', sum.get('awards_count', awards|default([])|length)) if sum is mapping else (awards|default([])|length) %}
+{% set proj_count = sum.get('projects_count', projects|default([])|length) if sum is mapping else (projects|default([])|length) %}
+{% set gap_alerts = sum.get('delivery_gap_alerts', []) if sum is mapping else (sum.delivery_gap_alerts|default([])) %}
+{% set budget_list = budgets|default([]) %}
+{% set award_list = awards|default([]) %}
+{% set project_list = projects|default([]) %}
+{% set year_options = years|default([]) %}
+{% set state_options = states|default([]) %}
+{% set sel_year = selected_year|default('') %}
+{% set sel_state = selected_state|default('') %}
+
+<!-- Page Header -->
+<div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+  <div>
+    <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+      Public Finance &amp; Accountability
+    </span>
+    <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+      Public Finance, Procurement &amp; Project Delivery
+    </h1>
+    <p class="mt-1 text-sm text-slate-600">
+      Source-attributed Nigerian budget allocations, public procurement contract awards, and infrastructure delivery tracking.
+    </p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2 self-start">
+    <a href="/ask?q=budget" class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 shadow-xs hover:bg-emerald-100 transition-colors">
+      Ask About Budgets &rarr;
+    </a>
+    <a href="/pro" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:border-emerald-300 hover:text-emerald-800 transition-colors">
+      Pro PDF Briefs
+    </a>
+  </div>
+</div>
+
+<!-- Filter Bar -->
+<section class="mt-5 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs" aria-label="Filter public finance records">
+  <form action="/finance" method="get" class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+    <div class="sm:col-span-4">
+      <label for="finance-year-select" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">Fiscal Year</label>
+      <select
+        id="finance-year-select"
+        name="fiscal_year"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All Fiscal Years</option>
+        {% for yr in year_options %}
+        <option value="{{ yr }}" {{ 'selected' if (sel_year|string) == (yr|string) else '' }}>FY {{ yr }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="sm:col-span-5">
+      <label for="finance-state-select" class="block text-xs font-semibold uppercase tracking-wider text-slate-500">State / Jurisdiction</label>
+      <select
+        id="finance-state-select"
+        name="state"
+        class="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+      >
+        <option value="">All States &amp; Federal</option>
+        {% for st in state_options %}
+          {% set st_slug = st.slug if st.slug is defined else st.get('slug', '') %}
+          {% set st_name = st.name if st.name is defined else st.get('name', '') %}
+        <option value="{{ st_slug }}" {{ 'selected' if (sel_state|string) == (st_slug|string) else '' }}>{{ st_name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="sm:col-span-3 flex items-center gap-2">
+      <button type="submit" class="flex-1 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 transition-colors">
+        Apply Filters
+      </button>
+      {% if sel_year or sel_state %}
+      <a href="/finance" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 transition-colors">
+        Reset
+      </a>
+      {% endif %}
+    </div>
+  </form>
+</section>
+
+<!-- 4 KPI Cards -->
+<section class="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Public finance KPIs">
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Total Allocated</span>
+      <span class="h-2 w-2 rounded-full bg-emerald-600"></span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-slate-900">{{ fmt_ngn(total_alloc) }}</p>
+    <p class="mt-1 text-xs text-slate-500 tabular-nums">
+      Expended: <span class="font-semibold text-slate-700">{{ fmt_ngn(total_exp) }}</span> ({{ budget_list|length }} line{{ '' if budget_list|length == 1 else 's' }})
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Budget Execution</span>
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">Rate</span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-emerald-700">{{ "%.1f"|format(exec_pct|float) }}%</p>
+    <div class="mt-2 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+      <div class="h-full rounded-full bg-emerald-600" style="width: {{ [100, [0, exec_pct|float]|max]|min }}%"></div>
+    </div>
+  </div>
+
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div class="flex items-center justify-between">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Procurement Value</span>
+      <span class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-700">{{ proc_count }} award{{ '' if proc_count == 1 else 's' }}</span>
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-slate-900">{{ fmt_ngn(proc_total) }}</p>
+    <p class="mt-1 text-xs text-slate-500">Recorded public contract awards</p>
+  </div>
+
+  <div class="rounded-xl border {{ 'border-amber-300 bg-amber-50/40' if gap_alerts else 'border-slate-200 bg-white' }} p-5 shadow-xs">
+    <div class="flex items-center justify-between">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Tracked Projects</span>
+      {% if gap_alerts %}
+      <span class="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-red-700">
+        {{ gap_alerts|length }} gap alert{{ '' if gap_alerts|length == 1 else 's' }}
+      </span>
+      {% else %}
+      <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">0 gap alerts</span>
+      {% endif %}
+    </div>
+    <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums text-slate-900">{{ proj_count }}</p>
+    <p class="mt-1 text-xs {{ 'text-amber-800 font-medium' if gap_alerts else 'text-slate-500' }}">
+      {% if gap_alerts %}
+      {{ gap_alerts|length }} stalled or disbursement-lag alert{{ '' if gap_alerts|length == 1 else 's' }}
+      {% else %}
+      No stalled or disbursement-gap flags
+      {% endif %}
+    </p>
+  </div>
+</section>
+
+<!-- Delivery Gap Alerts Panel -->
+{% if gap_alerts %}
+<section class="mt-6 rounded-xl border border-amber-300 bg-amber-50/60 p-5 shadow-xs" aria-label="Delivery Gap Alerts">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-amber-200/80">
+    <div class="flex items-center gap-2">
+      <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-red-100 text-red-700 text-xs font-bold" aria-hidden="true">!</span>
+      <h2 class="text-base font-bold text-slate-900">Delivery Gap &amp; Stalled-Disbursement Alerts ({{ gap_alerts|length }})</h2>
+    </div>
+    <span class="rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[11px] font-semibold text-red-800">
+      Stalled / Abandoned or &gt;50% Disbursed &amp; &lt;50% Complete
+    </span>
+  </div>
+
+  <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+    {% for g in gap_alerts %}
+      {% set gp = g.project if (g is mapping and g.project is defined) else g %}
+      {% set gp_status = (gp.status|default('stalled'))|lower %}
+      {% set gp_budget = (gp.budgeted_ngn|default(0))|float %}
+      {% set gp_disb = gp.disbursed_ngn %}
+      {% set gp_comp = gp.completion_pct|default(0) %}
+      {% set gp_disb_pct = ((gp_disb|float / gp_budget) * 100) if (gp_budget > 0 and gp_disb is not none) else none %}
+      <article class="rounded-lg border {{ 'border-red-200 bg-white' if gp_status in ['stalled', 'abandoned'] else 'border-amber-200 bg-white' }} p-4">
+        <div class="flex items-start justify-between gap-2">
+          <h3 class="text-sm font-bold text-slate-900">{{ gp.title }}</h3>
+          <span class="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase {{ 'border-red-200 bg-red-50 text-red-800' if gp_status in ['stalled', 'abandoned'] else 'border-amber-200 bg-amber-50 text-amber-800' }}">
+            {{ gp_status | replace('_', ' ') }}
+          </span>
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 tabular-nums">
+          <span>Budget: <strong class="text-slate-900">{{ fmt_ngn(gp_budget) }}</strong></span>
+          <span>Disbursed: <strong class="text-slate-900">{{ fmt_ngn(gp_disb) }}</strong>{% if gp_disb_pct is not none %} ({{ "%.0f"|format(gp_disb_pct) }}%){% endif %}</span>
+          <span>Completion: <strong class="text-red-700">{{ gp_comp }}%</strong></span>
+        </div>
+        {% if gp.contractor_name or gp.source_name %}
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>{% if gp.contractor_name %}Contractor: {{ gp.contractor_name }}{% endif %}</span>
+          {% if gp.source_url %}
+          <a href="{{ gp.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ gp.source_name|default('Source') }} &nearr;</a>
+          {% elif gp.source_name %}
+          <span>Source: {{ gp.source_name }}</span>
+          {% endif %}
+        </div>
+        {% endif %}
+      </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<!-- Budget Allocations & Expenditure Table -->
+<section class="mt-8" aria-label="Budget Allocations and Expenditure">
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Budget Allocations &amp; Expenditure</h2>
+      <p class="text-xs text-slate-600">Appropriated budgets, fund releases, and reported expenditure across ministries and states.</p>
+    </div>
+    <span class="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {{ budget_list|length }} record{{ '' if budget_list|length == 1 else 's' }}
+    </span>
+  </div>
+
+  {% if budget_list %}
+  <div class="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+        <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+          <tr>
+            <th class="px-4 py-3">FY</th>
+            <th class="px-4 py-3">Budget Line</th>
+            <th class="px-4 py-3">Institution / Scope</th>
+            <th class="px-4 py-3">Sector</th>
+            <th class="px-4 py-3 text-right">Allocated</th>
+            <th class="px-4 py-3 text-right">Released</th>
+            <th class="px-4 py-3 text-right">Expended</th>
+            <th class="px-4 py-3 text-right">Exec %</th>
+            <th class="px-4 py-3 text-right">Source</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for row in budget_list %}
+            {% set b = row.budget if (row is mapping and row.budget is defined) else (row.allocation if (row is mapping and row.allocation is defined) else row) %}
+            {% set inst_name = row.institution_name if (row is mapping and row.institution_name is defined) else (row.institution.name if (row is mapping and row.institution is defined and row.institution) else '') %}
+            {% set reg_name = row.region_name if (row is mapping and row.region_name is defined) else (row.region.name if (row is mapping and row.region is defined and row.region) else '') %}
+            {% set b_alloc = (b.allocated_ngn|default(0))|float %}
+            {% set b_exp = b.expended_ngn %}
+            {% set b_exec = ((b_exp|float / b_alloc) * 100) if (b_alloc > 0 and b_exp is not none) else none %}
+          <tr class="hover:bg-slate-50/70">
+            <td class="px-4 py-3 font-semibold tabular-nums text-slate-700">{{ b.fiscal_year }}</td>
+            <td class="px-4 py-3">
+              <p class="font-semibold text-slate-900">{{ b.title }}</p>
+              {% if b.budget_code %}
+              <p class="text-[11px] font-mono text-slate-500">{{ b.budget_code }}</p>
+              {% endif %}
+            </td>
+            <td class="px-4 py-3 text-xs text-slate-700">
+              {{ inst_name or reg_name or 'Federal / General' }}
+            </td>
+            <td class="px-4 py-3">
+              <span class="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">
+                {{ (b.sector|default('general')) | replace('_', ' ') }}
+              </span>
+            </td>
+            <td class="px-4 py-3 text-right font-semibold tabular-nums text-slate-900">{{ fmt_ngn(b_alloc) }}</td>
+            <td class="px-4 py-3 text-right tabular-nums text-xs text-slate-600">{{ fmt_ngn(b.released_ngn) }}</td>
+            <td class="px-4 py-3 text-right tabular-nums text-xs font-medium text-slate-800">{{ fmt_ngn(b_exp) }}</td>
+            <td class="px-4 py-3 text-right tabular-nums text-xs font-semibold {{ 'text-emerald-700' if b_exec is not none and b_exec >= 60 else ('text-amber-700' if b_exec is not none else 'text-slate-400') }}">
+              {{ "%.1f%%"|format(b_exec) if b_exec is not none else '—' }}
+            </td>
+            <td class="px-4 py-3 text-right text-xs">
+              {% if b.source_url %}
+              <a href="{{ b.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ b.source_name|default('Source') }} &nearr;</a>
+              {% else %}
+              <span class="text-slate-500">{{ b.source_name|default('Public Record') }}</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% else %}
+  <div class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
+    No budget allocation records match the selected filter criteria.
+  </div>
+  {% endif %}
+</section>
+
+<!-- Procurement Contract Awards Table -->
+<section class="mt-8" aria-label="Public Procurement Contract Awards">
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Procurement Contract Awards</h2>
+      <p class="text-xs text-slate-600">Contract awards with contractor entities, CAC RC numbers, procurement method, and award citations.</p>
+    </div>
+    <span class="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {{ award_list|length }} award{{ '' if award_list|length == 1 else 's' }}
+    </span>
+  </div>
+
+  {% if award_list %}
+  <div class="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+        <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
+          <tr>
+            <th class="px-4 py-3">Contract / Reference</th>
+            <th class="px-4 py-3">Contractor</th>
+            <th class="px-4 py-3">RC #</th>
+            <th class="px-4 py-3">Institution</th>
+            <th class="px-4 py-3">Method</th>
+            <th class="px-4 py-3 text-right">Amount (NGN)</th>
+            <th class="px-4 py-3">Date</th>
+            <th class="px-4 py-3 text-right">Source</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for row in award_list %}
+            {% set a = row.award if (row is mapping and row.award is defined) else row %}
+            {% set inst_name = row.institution_name if (row is mapping and row.institution_name is defined) else (row.institution.name if (row is mapping and row.institution is defined and row.institution) else '') %}
+            {% set reg_name = row.region_name if (row is mapping and row.region_name is defined) else (row.region.name if (row is mapping and row.region is defined and row.region) else '') %}
+          <tr class="hover:bg-slate-50/70">
+            <td class="px-4 py-3">
+              <p class="font-semibold text-slate-900">{{ a.title }}</p>
+              {% if a.reference_code %}
+              <p class="text-[11px] font-mono text-slate-500">{{ a.reference_code }}</p>
+              {% endif %}
+            </td>
+            <td class="px-4 py-3 font-medium text-slate-800">{{ a.contractor_name }}</td>
+            <td class="px-4 py-3 font-mono text-xs text-slate-600">{{ a.contractor_rc_number or '—' }}</td>
+            <td class="px-4 py-3 text-xs text-slate-700">{{ inst_name or reg_name or 'Public Entity' }}</td>
+            <td class="px-4 py-3">
+              <span class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium capitalize text-emerald-800">
+                {{ (a.procurement_method|default('open_competitive')) | replace('_', ' ') }}
+              </span>
+            </td>
+            <td class="px-4 py-3 text-right font-semibold tabular-nums text-slate-900">{{ fmt_ngn(a.amount_ngn) }}</td>
+            <td class="px-4 py-3 tabular-nums text-xs text-slate-600">{{ a.award_date or 'Undated' }}</td>
+            <td class="px-4 py-3 text-right text-xs">
+              {% if a.source_url %}
+              <a href="{{ a.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">{{ a.source_name|default('Source') }} &nearr;</a>
+              {% else %}
+              <span class="text-slate-500">{{ a.source_name|default('Public Record') }}</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% else %}
+  <div class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
+    No procurement contract awards match the selected filter criteria.
+  </div>
+  {% endif %}
+</section>
+
+<!-- Infrastructure & Development Projects -->
+<section class="mt-8" aria-label="Infrastructure and Development Projects">
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div>
+      <h2 class="text-lg font-bold tracking-tight text-slate-900">Infrastructure &amp; Development Projects</h2>
+      <p class="text-xs text-slate-600">Physical delivery progress, disbursements vs. total budget, and implementation status.</p>
+    </div>
+    <span class="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-xs">
+      {{ project_list|length }} project{{ '' if project_list|length == 1 else 's' }}
+    </span>
+  </div>
+
+  {% if project_list %}
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    {% for row in project_list %}
+      {% set p = row.project if (row is mapping and row.project is defined) else row %}
+      {% set inst_name = row.institution_name if (row is mapping and row.institution_name is defined) else (row.institution.name if (row is mapping and row.institution is defined and row.institution) else '') %}
+      {% set reg_name = row.region_name if (row is mapping and row.region_name is defined) else (row.region.name if (row is mapping and row.region is defined and row.region) else '') %}
+      {% set p_status = (p.status|default('announced'))|lower %}
+      {% set p_budget = (p.budgeted_ngn|default(0))|float %}
+      {% set p_disb = p.disbursed_ngn %}
+      {% set p_comp = (p.completion_pct|default(0))|int %}
+      {% set is_stalled = p_status in ['stalled', 'abandoned'] %}
+      {% set is_gap = is_stalled or (p_budget > 0 and p_disb is not none and ((p_disb|float / p_budget) > 0.5) and p_comp < 50) %}
+      <article class="rounded-xl border {{ 'border-red-200 bg-white' if is_stalled else ('border-amber-200 bg-white' if is_gap else 'border-slate-200 bg-white') }} p-5 shadow-xs flex flex-col justify-between">
+        <div>
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700">
+                  {{ (p.sector|default('infrastructure')) | replace('_', ' ') }}
+                </span>
+                {% if reg_name %}
+                <span class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">{{ reg_name }}</span>
+                {% endif %}
+              </div>
+              <h3 class="mt-2 text-base font-bold text-slate-900">{{ p.title }}</h3>
+              {% if inst_name %}
+              <p class="text-xs text-slate-500">{{ inst_name }}</p>
+              {% endif %}
+            </div>
+            <span class="shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase {{ 'border-red-200 bg-red-50 text-red-800' if is_stalled else ('border-amber-200 bg-amber-50 text-amber-800' if is_gap else ('border-emerald-200 bg-emerald-50 text-emerald-800' if p_status == 'completed' else 'border-sky-200 bg-sky-50 text-sky-800')) }}">
+              {{ p_status | replace('_', ' ') }}
+            </span>
+          </div>
+
+          {% if p.summary %}
+          <p class="mt-2 text-xs leading-relaxed text-slate-600">{{ p.summary }}</p>
+          {% endif %}
+
+          <!-- Emerald Progress Bar -->
+          <div class="mt-4">
+            <div class="flex items-center justify-between text-xs mb-1">
+              <span class="font-medium text-slate-600">Physical Completion</span>
+              <span class="font-bold tabular-nums {{ 'text-red-700' if is_stalled else 'text-emerald-700' }}">{{ p_comp }}%</span>
+            </div>
+            <div class="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+              <div
+                class="h-full rounded-full {{ 'bg-red-500' if is_stalled else ('bg-amber-500' if is_gap else 'bg-emerald-600') }}"
+                style="width: {{ [100, [0, p_comp]|max]|min }}%"
+              ></div>
+            </div>
+          </div>
+
+          <dl class="mt-4 grid grid-cols-2 gap-3 rounded-lg border border-slate-100 bg-slate-50/70 p-3 text-xs">
+            <div>
+              <dt class="text-slate-500">Budgeted</dt>
+              <dd class="mt-0.5 font-semibold tabular-nums text-slate-900">{{ fmt_ngn(p_budget) }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">Disbursed</dt>
+              <dd class="mt-0.5 font-semibold tabular-nums text-slate-900">{{ fmt_ngn(p_disb) }}</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="text-slate-600 truncate max-w-[60%]">
+            {% if p.contractor_name %}Contractor: <strong class="text-slate-800">{{ p.contractor_name }}</strong>{% else %}Contractor: Not stated{% endif %}
+          </span>
+          {% if p.source_url %}
+          <a href="{{ p.source_url }}" target="_blank" rel="noopener noreferrer" class="font-medium text-emerald-700 hover:underline">
+            {{ p.source_name|default('Source') }} &nearr;
+          </a>
+          {% else %}
+          <span class="text-slate-500">{{ p.source_name|default('Public Record') }}</span>
+          {% endif %}
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
+    No infrastructure or development projects match the selected filter criteria.
+  </div>
+  {% endif %}
+</section>
+
+<!-- Source Transparency & Limitations Note -->
+<section class="mt-8 rounded-xl border border-slate-200 bg-white p-5 shadow-xs" aria-label="Source transparency and limitations">
+  <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700">Source Transparency &amp; Methodological Limitations</h2>
+  <p class="mt-1.5 text-xs leading-relaxed text-slate-600">
+    Public finance, procurement contract, and project delivery figures are compiled strictly from published federal and state appropriation records, Bureau of Public Procurement (BPP) and ministry award notices, and official project monitoring disclosures. Delivery-gap alerts highlight quantitative variances where reported disbursements exceed 50% alongside under 50% reported physical completion or stalled/abandoned status; these flags indicate monitoring gaps in public records rather than adjudicated wrongdoing or legal liability.
+  </p>
+</section>
+{% endblock %}

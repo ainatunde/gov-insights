@@ -12,11 +12,15 @@ from sqlmodel import Session, select
 from app.models import (
     ActivityEvent,
     AdminRegion,
+    BudgetAllocation,
+    ElectionResult,
+    GovernmentProject,
     Institution,
     OfficeMove,
     OfficeSeat,
     Official,
     Position,
+    ProcurementAward,
     utcnow,
 )
 from app.people.temporal import judicial_retirement_alerts
@@ -534,6 +538,59 @@ def _classify_intent(ql: str) -> tuple[str, list[str]]:
         and not any(p in ql for p in ("chief justice", "president of the court", "justice of the"))
     ):
         return "civic_activities", facets
+
+    finance_triggers = {
+        "budget",
+        "budgets",
+        "procurement",
+        "procurements",
+        "contract",
+        "contracts",
+        "project",
+        "projects",
+        "contractor",
+        "contractors",
+        "expenditure",
+        "expenditures",
+        "allocation",
+        "allocations",
+        "ngn",
+        "naira",
+    }
+    if tokens & finance_triggers or any(
+        re.search(rf"\b{kw}", ql)
+        for kw in (
+            "budget",
+            "procurement",
+            "contract",
+            "project",
+            "contractor",
+            "expenditure",
+            "allocation",
+            "naira",
+        )
+    ):
+        return "public_finance", facets
+
+    electoral_triggers = {
+        "election",
+        "elections",
+        "votes",
+        "vote",
+        "constituency",
+        "constituencies",
+        "winner",
+        "winners",
+        "turnout",
+        "inec",
+        "ballot",
+        "ballots",
+    }
+    if tokens & electoral_triggers or any(
+        re.search(rf"\b{kw}", ql)
+        for kw in ("election", "constituenc", "winner", "turnout", "inec", "ballot")
+    ):
+        return "electoral_history", facets
 
     if (
         "lga" in tokens
@@ -1271,6 +1328,452 @@ def _answer_civic_activities(
     }
 
 
+_FINANCE_GENERIC_WORDS = frozenset(
+    {
+        "budget",
+        "budgets",
+        "budgeted",
+        "procurement",
+        "procurements",
+        "contract",
+        "contracts",
+        "contracted",
+        "project",
+        "projects",
+        "contractor",
+        "contractors",
+        "expenditure",
+        "expenditures",
+        "allocation",
+        "allocations",
+        "ngn",
+        "naira",
+        "public",
+        "finance",
+        "spending",
+        "award",
+        "awards",
+    }
+)
+
+_ELECTION_GENERIC_WORDS = frozenset(
+    {
+        "election",
+        "elections",
+        "electoral",
+        "vote",
+        "votes",
+        "constituency",
+        "constituencies",
+        "winner",
+        "winners",
+        "won",
+        "turnout",
+        "inec",
+        "ballot",
+        "ballots",
+        "result",
+        "results",
+        "poll",
+        "polls",
+        "disputed",
+    }
+)
+
+
+def _answer_public_finance(
+    session: Session,
+    q: str,
+    ql: str,
+    verified_officials: dict[int, Official],
+    insts: dict[int, Institution],
+    regions: dict[int, AdminRegion],
+    limit: int,
+) -> dict[str, Any]:
+    matched_region_ids = _match_region_ids(ql, regions)
+    region_tokens = {
+        tok
+        for rid in matched_region_ids
+        if rid in regions
+        for tok in _tokenize(regions[rid].name)
+    }
+    years = {int(y) for y in re.findall(r"\b(19\d{2}|20\d{2})\b", ql)}
+    year_strs = {str(y) for y in years}
+
+    specific_tokens = [
+        tok
+        for tok in _tokenize(q)
+        if tok not in _FINANCE_GENERIC_WORDS and tok not in region_tokens and tok not in year_strs
+    ]
+
+    def _in_region(row_region_id: int | None, row_inst_id: int | None, haystack: str) -> bool:
+        if not matched_region_ids:
+            return True
+        if row_region_id in matched_region_ids:
+            return True
+        inst = insts.get(row_inst_id) if row_inst_id is not None else None
+        if row_region_id is None and inst is not None and inst.region_id in matched_region_ids:
+            return True
+        return any(
+            re.search(rf"\b{re.escape(regions[rid].name.lower())}\b", haystack)
+            for rid in matched_region_ids
+            if rid in regions
+        )
+
+    scored: list[tuple[int, float, dict[str, Any], tuple[str | None, str | None]]] = []
+
+    for b in session.exec(select(BudgetAllocation)):
+        if years and b.fiscal_year not in years:
+            continue
+        inst = insts.get(b.institution_id) if b.institution_id is not None else None
+        reg = regions.get(b.region_id) if b.region_id is not None else None
+        haystack = " ".join(
+            [
+                b.title,
+                b.sector,
+                b.budget_code or "",
+                inst.name if inst else "",
+                reg.name if reg else "",
+            ]
+        ).lower()
+        if not _in_region(b.region_id, b.institution_id, haystack):
+            continue
+        if specific_tokens and not any(tok in haystack for tok in specific_tokens):
+            continue
+        score = sum(1 for tok in specific_tokens if tok in haystack) + (
+            2 if "budget" in ql or "allocation" in ql or "expenditure" in ql else 0
+        )
+        detail_parts = [
+            inst.name if inst else (reg.name if reg else "Public Budget"),
+            f"Allocated: NGN {b.allocated_ngn:,.2f}",
+        ]
+        if b.released_ngn is not None:
+            detail_parts.append(f"Released: NGN {b.released_ngn:,.2f}")
+        if b.expended_ngn is not None:
+            detail_parts.append(f"Expended: NGN {b.expended_ngn:,.2f}")
+        detail_parts.append(f"Sector: {b.sector}")
+        scored.append(
+            (
+                score,
+                float(b.allocated_ngn or 0.0),
+                {
+                    "title": f"{b.title} (FY {b.fiscal_year})",
+                    "detail": " · ".join(detail_parts),
+                    "url": f"/institutions/{inst.slug}" if inst else "/finance",
+                    "source_name": b.source_name,
+                    "source_url": b.source_url,
+                    "badge": f"Budget · FY {b.fiscal_year}",
+                    "record_kind": "budget",
+                },
+                (b.source_name, b.source_url),
+            )
+        )
+
+    for a in session.exec(select(ProcurementAward)):
+        if years and (a.award_date is None or a.award_date.year not in years):
+            continue
+        inst = insts.get(a.institution_id) if a.institution_id is not None else None
+        reg = regions.get(a.region_id) if a.region_id is not None else None
+        approver = (
+            verified_officials.get(a.approving_official_id)
+            if a.approving_official_id is not None
+            else None
+        )
+        haystack = " ".join(
+            [
+                a.title,
+                a.contractor_name,
+                a.contractor_rc_number or "",
+                a.reference_code or "",
+                inst.name if inst else "",
+                reg.name if reg else "",
+                approver.name if approver else "",
+            ]
+        ).lower()
+        if not _in_region(a.region_id, a.institution_id, haystack):
+            continue
+        if specific_tokens and not any(tok in haystack for tok in specific_tokens):
+            continue
+        score = sum(1 for tok in specific_tokens if tok in haystack) + (
+            2 if "procurement" in ql or "contract" in ql or "contractor" in ql else 0
+        )
+        detail_parts = [
+            inst.name if inst else (reg.name if reg else "Public Procurement"),
+            f"Award: NGN {a.amount_ngn:,.2f}",
+        ]
+        if a.contractor_rc_number:
+            detail_parts.append(f"RC: {a.contractor_rc_number}")
+        if a.award_date:
+            detail_parts.append(f"Awarded: {a.award_date.isoformat()}")
+        detail_parts.append(f"Method: {a.procurement_method.replace('_', ' ')}")
+        scored.append(
+            (
+                score,
+                float(a.amount_ngn or 0.0),
+                {
+                    "title": f"{a.title} — {a.contractor_name}",
+                    "detail": " · ".join(detail_parts),
+                    "url": f"/institutions/{inst.slug}" if inst else "/finance",
+                    "source_name": a.source_name,
+                    "source_url": a.source_url,
+                    "badge": f"Procurement · {a.status}",
+                    "record_kind": "procurement",
+                },
+                (a.source_name, a.source_url),
+            )
+        )
+
+    for p in session.exec(select(GovernmentProject)):
+        proj_year = p.fiscal_year or (p.announced_on.year if p.announced_on else None)
+        if years and proj_year not in years:
+            continue
+        inst = insts.get(p.institution_id) if p.institution_id is not None else None
+        reg = regions.get(p.region_id) if p.region_id is not None else None
+        overseer = (
+            verified_officials.get(p.overseeing_official_id)
+            if p.overseeing_official_id is not None
+            else None
+        )
+        haystack = " ".join(
+            [
+                p.title,
+                p.sector,
+                p.status,
+                p.contractor_name or "",
+                p.summary or "",
+                inst.name if inst else "",
+                reg.name if reg else "",
+                overseer.name if overseer else "",
+            ]
+        ).lower()
+        if not _in_region(p.region_id, p.institution_id, haystack):
+            continue
+        if specific_tokens and not any(tok in haystack for tok in specific_tokens):
+            continue
+        score = sum(1 for tok in specific_tokens if tok in haystack) + (
+            2 if "project" in ql or "stalled" in ql or "abandoned" in ql else 0
+        )
+        detail_parts = [
+            inst.name if inst else (reg.name if reg else "Public Project"),
+            f"Budgeted: NGN {p.budgeted_ngn:,.2f}",
+            f"Completion: {p.completion_pct}% ({p.status.replace('_', ' ')})",
+        ]
+        if p.disbursed_ngn is not None:
+            detail_parts.append(f"Disbursed: NGN {p.disbursed_ngn:,.2f}")
+        if p.contractor_name:
+            detail_parts.append(f"Contractor: {p.contractor_name}")
+        scored.append(
+            (
+                score,
+                float(p.budgeted_ngn or 0.0),
+                {
+                    "title": p.title,
+                    "detail": " · ".join(detail_parts),
+                    "url": f"/institutions/{inst.slug}" if inst else "/finance",
+                    "source_name": p.source_name,
+                    "source_url": p.source_url,
+                    "badge": f"Project · {p.status}",
+                    "record_kind": "project",
+                },
+                (p.source_name, p.source_url),
+            )
+        )
+
+    scored.sort(key=lambda item: (-item[0], -item[1], item[2]["title"].lower()))
+    top = scored[:limit]
+    facts = [item[2] for item in top]
+    citations = _dedupe_citations([item[3] for item in top])
+
+    if facts:
+        answer = (
+            f"Found {len(scored)} public finance, procurement, or project record(s) matching '{q}'; "
+            f"showing {len(facts)}."
+        )
+    else:
+        answer = f"No verified public budget, procurement, or project records matched '{q}'."
+
+    return {
+        "query": q,
+        "intent": "public_finance",
+        "answer": answer,
+        "facts": facts,
+        "citations": citations,
+        "limitations": _ASK_LIMITATIONS_TEXT,
+    }
+
+
+def _answer_electoral_history(
+    session: Session,
+    q: str,
+    ql: str,
+    verified_officials: dict[int, Official],
+    insts: dict[int, Institution],
+    regions: dict[int, AdminRegion],
+    seats: list[OfficeSeat],
+    limit: int,
+) -> dict[str, Any]:
+    matched_region_ids = _match_region_ids(ql, regions)
+    region_tokens = {
+        tok
+        for rid in matched_region_ids
+        if rid in regions
+        for tok in _tokenize(regions[rid].name)
+    }
+    years = {int(y) for y in re.findall(r"\b(19\d{2}|20\d{2})\b", ql)}
+    year_strs = {str(y) for y in years}
+
+    requested_kinds: set[str] = set()
+    kind_hints: tuple[tuple[str, str], ...] = (
+        ("presidential", "presidential"),
+        ("gubernatorial", "gubernatorial"),
+        ("governor", "gubernatorial"),
+        ("senatorial", "senatorial"),
+        ("senate", "senatorial"),
+        ("house of reps", "house_of_reps"),
+        ("house of representatives", "house_of_reps"),
+        ("state assembly", "state_assembly"),
+        ("chairmanship", "lga_chairmanship"),
+        ("lga", "lga_chairmanship"),
+        ("bye-election", "bye_election"),
+        ("bye election", "bye_election"),
+    )
+    hint_tokens: set[str] = set()
+    for phrase, kind in kind_hints:
+        if phrase in ql:
+            requested_kinds.add(kind)
+            hint_tokens.update(_tokenize(phrase))
+
+    specific_tokens = [
+        tok
+        for tok in _tokenize(q)
+        if tok not in _ELECTION_GENERIC_WORDS
+        and tok not in region_tokens
+        and tok not in year_strs
+        and tok not in hint_tokens
+    ]
+    wants_disputed = "disputed" in ql
+    seats_by_id = {s.id: s for s in seats if s.id is not None}
+
+    scored: list[tuple[int, int, int, int, dict[str, Any], tuple[str | None, str | None]]] = []
+    for row in session.exec(select(ElectionResult)):
+        if years and row.election_year not in years:
+            continue
+        if requested_kinds and row.election_kind not in requested_kinds:
+            continue
+        if wants_disputed and not row.disputed:
+            continue
+
+        reg = regions.get(row.region_id) if row.region_id is not None else None
+        seat = seats_by_id.get(row.seat_id) if row.seat_id is not None else None
+        seat_inst = insts.get(seat.institution_id) if seat is not None else None
+
+        if matched_region_ids:
+            in_region = row.region_id in matched_region_ids
+            if not in_region and seat is not None:
+                in_region = seat.region_id in matched_region_ids or (
+                    seat.region_id is None
+                    and seat_inst is not None
+                    and seat_inst.region_id in matched_region_ids
+                )
+            if not in_region:
+                const_l = row.constituency.lower()
+                in_region = any(
+                    re.search(rf"\b{re.escape(regions[rid].name.lower())}\b", const_l)
+                    for rid in matched_region_ids
+                    if rid in regions
+                )
+            if not in_region:
+                continue
+
+        haystack = " ".join(
+            [
+                row.constituency,
+                row.candidate_name,
+                row.party_slug,
+                row.election_kind,
+                reg.name if reg else "",
+                seat.title if seat else "",
+            ]
+        ).lower()
+        if specific_tokens and not any(tok in haystack for tok in specific_tokens):
+            continue
+
+        score = sum(1 for tok in specific_tokens if tok in haystack)
+        official = (
+            verified_officials.get(row.official_id)
+            if row.official_id is not None
+            else None
+        )
+        url = (
+            f"/officials/{official.slug}"
+            if official is not None
+            else (f"/seats?seat={seat.slug}" if seat is not None else "/elections")
+        )
+        detail_parts = [
+            row.election_kind.replace("_", " ").title(),
+            f"Votes: {row.votes:,}",
+        ]
+        if row.vote_share_pct is not None:
+            detail_parts.append(f"Share: {row.vote_share_pct:.1f}%")
+        if row.turnout_pct is not None:
+            detail_parts.append(f"Turnout: {row.turnout_pct:.1f}%")
+        if row.is_winner:
+            detail_parts.append("Winner")
+        if row.disputed:
+            detail_parts.append("Disputed")
+
+        badge = (
+            "Winner · Disputed"
+            if (row.is_winner and row.disputed)
+            else ("Winner" if row.is_winner else ("Disputed" if row.disputed else row.election_kind))
+        )
+
+        scored.append(
+            (
+                score,
+                row.election_year,
+                1 if row.is_winner else 0,
+                int(row.votes),
+                {
+                    "title": f"{row.candidate_name} ({row.party_slug.upper()}) — {row.constituency} ({row.election_year})",
+                    "detail": " · ".join(detail_parts),
+                    "url": url,
+                    "source_name": row.source_name,
+                    "source_url": row.source_url,
+                    "badge": badge,
+                    "election_year": row.election_year,
+                    "election_kind": row.election_kind,
+                    "party_slug": row.party_slug,
+                    "is_winner": row.is_winner,
+                    "disputed": row.disputed,
+                },
+                (row.source_name, row.source_url),
+            )
+        )
+
+    scored.sort(key=lambda item: (-item[0], -item[1], -item[2], -item[3], item[4]["title"].lower()))
+    top = scored[:limit]
+    facts = [item[4] for item in top]
+    citations = _dedupe_citations([item[5] for item in top])
+
+    if facts:
+        answer = (
+            f"Found {len(scored)} recorded election result(s) matching '{q}'; "
+            f"showing {len(facts)}."
+        )
+    else:
+        answer = f"No election results in Gov Insights matched '{q}'."
+
+    return {
+        "query": q,
+        "intent": "electoral_history",
+        "answer": answer,
+        "facts": facts,
+        "citations": citations,
+        "limitations": _ASK_LIMITATIONS_TEXT,
+    }
+
+
 def ask_gov_insights(
     session: Session,
     query: str,
@@ -1328,6 +1831,16 @@ def ask_gov_insights(
 
     if intent == "civic_activities":
         return _answer_civic_activities(q, ql, verified_officials, insts, activities, safe_limit)
+
+    if intent == "public_finance":
+        return _answer_public_finance(
+            session, q, ql, verified_officials, insts, regions, safe_limit
+        )
+
+    if intent == "electoral_history":
+        return _answer_electoral_history(
+            session, q, ql, verified_officials, insts, regions, seats, safe_limit
+        )
 
     if intent == "officeholder_timeline":
         return _answer_officeholder_timeline(

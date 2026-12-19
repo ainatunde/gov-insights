@@ -10,6 +10,7 @@ Checks:
 7. `seat_coverage_snapshot`: summarizes canonical `OfficeSeat` verification vs unknown/awaiting occupancy.
 8. `enrichment_queue_health`: reports pending and failed `EnrichmentTask` queue items.
 9. `scheduled_reports_freshness`: verifies scheduled Pro report edition count and recency (<=8 days).
+10. `public_finance_and_electoral_integrity`: verifies non-empty `source_name` across finance/electoral tables and valid `completion_pct` range (0..100) on projects.
 """
 from __future__ import annotations
 
@@ -20,12 +21,16 @@ from sqlmodel import Session, func, select
 
 from app.models import (
     AdminRegion,
+    BudgetAllocation,
+    ElectionResult,
     EnrichmentTask,
     GeneratedReport,
+    GovernmentProject,
     OfficeSeat,
     Official,
     OfficialRelation,
     Position,
+    ProcurementAward,
     Source,
     utcnow,
 )
@@ -193,6 +198,44 @@ def run_all_checks(session: Session) -> dict[str, Any]:
                         "detail": f"{report_count} report edition(s); latest generated {age_days}d ago",
                     }
                 )
+
+    # 10. Public finance and electoral data integrity
+    budget_sources = list(session.exec(select(BudgetAllocation.source_name)))
+    procurement_sources = list(session.exec(select(ProcurementAward.source_name)))
+    project_rows = list(
+        session.exec(select(GovernmentProject.source_name, GovernmentProject.completion_pct))
+    )
+    election_sources = list(session.exec(select(ElectionResult.source_name)))
+
+    total_finance_electoral = (
+        len(budget_sources)
+        + len(procurement_sources)
+        + len(project_rows)
+        + len(election_sources)
+    )
+    unsourced_count = (
+        sum(1 for src in budget_sources if not (src or "").strip())
+        + sum(1 for src in procurement_sources if not (src or "").strip())
+        + sum(1 for src, _ in project_rows if not (src or "").strip())
+        + sum(1 for src in election_sources if not (src or "").strip())
+    )
+    out_of_range_projects = sum(
+        1 for _, pct in project_rows if pct < 0 or pct > 100
+    )
+    finance_integrity_ok = unsourced_count == 0 and out_of_range_projects == 0
+    checks.append(
+        {
+            "id": "public_finance_and_electoral_integrity",
+            "status": "pass" if finance_integrity_ok else "warn",
+            "detail": (
+                f"{total_finance_electoral} finance/electoral record(s) "
+                f"(budgets={len(budget_sources)}, procurement={len(procurement_sources)}, "
+                f"projects={len(project_rows)}, elections={len(election_sources)}); "
+                f"{unsourced_count} missing source_name, "
+                f"{out_of_range_projects} project(s) with completion_pct outside 0-100"
+            ),
+        }
+    )
 
     overall = "fail" if any(c["status"] == "fail" for c in checks) else (
         "warn" if any(c["status"] == "warn" for c in checks) else "pass"
